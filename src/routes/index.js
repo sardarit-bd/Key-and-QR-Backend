@@ -18,7 +18,6 @@ import uploadRoutes from "../modules/upload/upload.route.js";
 import dashboardRoutes from "../modules/dashboard/dashboard.routes.js";
 import paymentRoutes from "../modules/payment/payment.routes.js";
 
-
 const router = express.Router();
 
 router.use("/auth", authRoutes);
