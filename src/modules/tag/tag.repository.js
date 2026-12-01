@@ -15,12 +15,26 @@ const findByTagCode = async (tagCode) => {
 };
 
 const getAllTags = async (query = {}) => {
-  const { page = 1, limit = 10, search, isActivated, isActive, unused, subscriptionType, status } = query;
+  const { page = 1, limit = 10, search, batchId, isActivated, isActive, unused, subscriptionType, status } = query;
 
   const filter = {};
 
+  if (batchId) {
+    filter.batchId = String(batchId).trim();
+  }
+
   if (search) {
-    filter.tagCode = { $regex: search, $options: "i" };
+    const normalizedSearch = String(search).trim().toUpperCase();
+    if (normalizedSearch) {
+      const escaped = normalizedSearch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (normalizedSearch.startsWith("BATCH-")) {
+        filter.batchId = { $regex: `^${escaped}` };
+      } else if (/^[A-Z0-9_-]+-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{5}(-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{5}){3}$/.test(normalizedSearch)) {
+        filter.tagCode = normalizedSearch;
+      } else {
+        filter.tagCode = { $regex: `^${escaped}` };
+      }
+    }
   }
 
   if (isActivated !== undefined) {
