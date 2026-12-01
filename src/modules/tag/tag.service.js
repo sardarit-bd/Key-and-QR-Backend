@@ -880,6 +880,49 @@ const streamSelectedZip = async (tagIds, res) => {
   await archive.finalize();
 };
 
+/**
+ * GET TAG DASHBOARD STATS
+ * Computes database-wide tag counts using MongoDB aggregation
+ */
+const getTagDashboardStats = async () => {
+  const stats = await Tag.aggregate([
+    {
+      $group: {
+        _id: null,
+        total: { $sum: 1 },
+        activated: { $sum: { $cond: [{ $eq: ["$isActivated", true] }, 1, 0] } },
+        pending: {
+          $sum: {
+            $cond: [
+              { $and: [{ $eq: ["$isActivated", false] }, { $eq: ["$isActive", true] }] },
+              1,
+              0,
+            ],
+          },
+        },
+        disabled: { $sum: { $cond: [{ $eq: ["$isActive", false] }, 1, 0] } },
+        free: { $sum: { $cond: [{ $eq: ["$subscriptionType", "free"] }, 1, 0] } },
+        subscriber: { $sum: { $cond: [{ $eq: ["$subscriptionType", "subscriber"] }, 1, 0] } },
+        assigned: { $sum: { $cond: [{ $ne: ["$owner", null] }, 1, 0] } },
+        unassigned: { $sum: { $cond: [{ $eq: ["$owner", null] }, 1, 0] } },
+      },
+    },
+  ]);
+
+  return (
+    stats[0] || {
+      total: 0,
+      activated: 0,
+      pending: 0,
+      disabled: 0,
+      free: 0,
+      subscriber: 0,
+      assigned: 0,
+      unassigned: 0,
+    }
+  );
+};
+
 // ================================
 // EXPORTS
 // ================================
@@ -912,5 +955,6 @@ export default {
   getUnassignedTagCount,
   checkTagAvailabilityForOrder,
   getTagLifecycleStats,
+  getTagDashboardStats,
   generateTagCodes,
 };
