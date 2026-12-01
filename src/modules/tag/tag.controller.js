@@ -256,13 +256,106 @@ const getMyTags = catchAsync(async (req, res) => {
 });
 
 const bulkCreateTags = catchAsync(async (req, res) => {
-  const { quantity, prefix } = req.body;
-  const result = await tagService.bulkCreateTags(quantity, prefix);
+  const { quantity, prefix, batchType } = req.body;
+  const adminUserId = req.user?.userId || null;
+  const result = await tagService.bulkCreateTags(quantity, prefix, adminUserId, batchType);
 
   sendResponse(res, {
     statusCode: httpStatus.CREATED,
     success: true,
     message: "Tags generated successfully",
+    data: result,
+  });
+});
+
+const getAllBatches = catchAsync(async (req, res) => {
+  const result = await tagService.getAllBatches(req.query);
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Batches retrieved successfully",
+    meta: result.meta,
+    data: result.data,
+  });
+});
+
+const getBatchById = catchAsync(async (req, res) => {
+  const result = await tagService.getBatchById(req.params.batchId);
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Batch retrieved successfully",
+    data: result,
+  });
+});
+
+const exportBatchCsv = catchAsync(async (req, res) => {
+  const { batchId } = req.params;
+  const result = await tagService.exportBatchCsv(batchId);
+
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="${result.filename}"`);
+  res.status(httpStatus.OK).send(result.csv);
+});
+
+const exportBatchZip = catchAsync(async (req, res) => {
+  const { batchId } = req.params;
+  if (typeof res.setTimeout === "function") {
+    res.setTimeout(180000);
+  }
+  await tagService.streamBatchZip(batchId, res);
+});
+
+const deleteBatchTags = catchAsync(async (req, res) => {
+  const { batchId } = req.params;
+  const result = await tagService.deleteBatchTags(batchId);
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: `${result.deleted} tag(s) deleted from batch ${result.batchId}`,
+    data: result,
+  });
+});
+
+const bulkDeleteTags = catchAsync(async (req, res) => {
+  const { tagIds } = req.body;
+  const result = await tagService.bulkDeleteTags(tagIds);
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: `${result.deleted} tag(s) deleted successfully`,
+    data: result,
+  });
+});
+
+const exportSelectedCsv = catchAsync(async (req, res) => {
+  const { tagIds } = req.body;
+  const result = await tagService.exportSelectedCsv(tagIds);
+
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="${result.filename}"`);
+  res.status(httpStatus.OK).send(result.csv);
+});
+
+const exportSelectedZip = catchAsync(async (req, res) => {
+  const { tagIds } = req.body;
+  if (typeof res.setTimeout === "function") {
+    res.setTimeout(180000);
+  }
+  await tagService.streamSelectedZip(tagIds, res);
+});
+
+const getTagStats = catchAsync(async (req, res) => {
+  const result = await tagService.getTagDashboardStats();
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Tag statistics retrieved successfully",
     data: result,
   });
 });
@@ -279,4 +372,13 @@ export default {
   getPersonalMessage,
   getMyTags,
   bulkCreateTags,
+  bulkDeleteTags,
+  deleteBatchTags,
+  getAllBatches,
+  getBatchById,
+  exportBatchCsv,
+  exportBatchZip,
+  exportSelectedCsv,
+  exportSelectedZip,
+  getTagStats,
 };

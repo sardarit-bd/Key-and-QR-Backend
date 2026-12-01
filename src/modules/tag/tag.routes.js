@@ -9,6 +9,7 @@ import {
   createTagValidation,
   updateTagValidation,
   bulkCreateTagValidation,
+  selectedTagIdsValidation,
 } from "./tag.validation.js";
 
 const router = express.Router();
@@ -37,6 +38,81 @@ router.put(
 );
 
 // ==================== ADMIN ONLY ROUTES ====================
+
+// Get database-wide tag statistics
+router.get(
+  "/stats",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  tagController.getTagStats
+);
+
+// Tag batches list
+router.get(
+  "/batches",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  tagController.getAllBatches
+);
+
+// Get single batch
+router.get(
+  "/batches/:batchId",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  tagController.getBatchById
+);
+
+// Export batch CSV
+router.get(
+  "/batches/:batchId/export/csv",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  tagController.exportBatchCsv
+);
+
+// Export batch ZIP (PNGs + manifest.csv)
+router.get(
+  "/batches/:batchId/export/zip",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  tagController.exportBatchZip
+);
+
+// Delete batch eligible tags
+router.delete(
+  "/batches/:batchId/tags",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  tagController.deleteBatchTags
+);
+
+// Bulk delete selected tags
+router.post(
+  "/bulk-delete",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  validateRequest(selectedTagIdsValidation),
+  tagController.bulkDeleteTags
+);
+
+// Export selected tags CSV
+router.post(
+  "/export/csv",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  validateRequest(selectedTagIdsValidation),
+  tagController.exportSelectedCsv
+);
+
+// Export selected tags ZIP
+router.post(
+  "/export/zip",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  validateRequest(selectedTagIdsValidation),
+  tagController.exportSelectedZip
+);
 
 // Bulk generate tags
 router.post(

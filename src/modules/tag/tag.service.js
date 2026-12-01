@@ -1,8 +1,13 @@
+import crypto from "crypto";
+import { ZipArchive } from "archiver";
+import QRCode from "qrcode";
 import httpStatus from "../../constants/httpStatus.js";
 import AppError from "../../utils/AppError.js";
 import tagRepository from "./tag.repository.js";
 import logger from "../../utils/logger.js";
 import Tag from "./tag.model.js";
+import TagBatch from "./tagBatch.model.js";
+import env from "../../config/env.js";
 
 import User from "../../models/user.model.js";
 
@@ -80,6 +85,74 @@ const deleteTag = async (id) => {
   }
 
   return tagRepository.deleteTagById(id);
+};
+
+/**
+ * BULK DELETE TAGS
+ * Safely deletes multiple tags, protecting claimed, activated, or order-assigned tags
+ */
+const bulkDeleteTags = async (tagIds) => {
+  if (!Array.isArray(tagIds) || tagIds.length === 0) {
+    throw new AppError(httpStatus.BAD_REQUEST, "tagIds array is required");
+  }
+
+  if (tagIds.length > 5000) {
+    throw new AppError(httpStatus.BAD_REQUEST, "Cannot delete more than 5,000 tags in one operation");
+  }
+
+  // Fetch all tags requested
+  const tags = await Tag.find({ _id: { $in: tagIds } });
+  const foundMap = new Map(tags.map((t) => [t._id.toString(), t]));
+
+  // Check active order assignments in bulk
+  const assignedTagIdsSet = new Set(
+    (await tagRepository.getAssignedTagIdsFromActiveOrders()).map((id) => id.toString())
+  );
+
+  const eligibleIds = [];
+  const failures = [];
+
+  for (const id of tagIds) {
+    const idStr = id.toString();
+    const tag = foundMap.get(idStr);
+
+    if (!tag) {
+      failures.push({ tagId: idStr, tagCode: null, reason: "Tag not found" });
+      continue;
+    }
+
+    if (tag.isActivated) {
+      failures.push({ tagId: idStr, tagCode: tag.tagCode, reason: "Tag is already activated" });
+      continue;
+    }
+
+    if (tag.owner) {
+      failures.push({ tagId: idStr, tagCode: tag.tagCode, reason: "Tag is assigned to a user" });
+      continue;
+    }
+
+    if (tag.assignedOrderId || assignedTagIdsSet.has(idStr)) {
+      failures.push({ tagId: idStr, tagCode: tag.tagCode, reason: "Tag is linked to an order" });
+      continue;
+    }
+
+    eligibleIds.push(tag._id);
+  }
+
+  let deletedCount = 0;
+  if (eligibleIds.length > 0) {
+    const deleteResult = await Tag.deleteMany({ _id: { $in: eligibleIds } });
+    deletedCount = deleteResult.deletedCount || eligibleIds.length;
+  }
+
+  logger.info(`Bulk delete tags: requested=${tagIds.length}, deleted=${deletedCount}, failed=${failures.length}`);
+
+  return {
+    requested: tagIds.length,
+    deleted: deletedCount,
+    failed: failures.length,
+    failures,
+  };
 };
 
 const activateTag = async (tagCode, userId) => {
@@ -172,63 +245,158 @@ const getMyTags = async (userId) => {
 // ================================
 
 /**
+ * SEC-04 Cryptographically Secure Crockford Base32 Alphabet
+ * 32 characters (2^5 = 32), excluding visually ambiguous characters (0, 1, I, O, L).
+ * Exactly 32 characters ensures 256 % 32 = 0 (ZERO modulo bias across byte values 0..255).
+ */
+const CROCKFORD_BASE32_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+/**
+ * GENERATE SINGLE SECURE TAG CODE
+ * Generates 20 random Crockford Base32 characters formatted into 4 groups of 5:
+ * Total entropy: 20 characters * 5 bits/character = 100 bits of pure cryptographic entropy (>= 96 bits).
+ * Zero modulo bias: 256 % 32 = 0.
+ */
+const generateSecureTagCode = (cleanPrefix = "TAG") => {
+  const randomBytes = crypto.randomBytes(20);
+  let chars = "";
+  for (let i = 0; i < 20; i++) {
+    chars += CROCKFORD_BASE32_ALPHABET[randomBytes[i] % 32];
+  }
+  return `${cleanPrefix}-${chars.slice(0, 5)}-${chars.slice(5, 10)}-${chars.slice(10, 15)}-${chars.slice(15, 20)}`;
+};
+
+/**
  * GENERATE TAG CODES
- * Helper for bulk tag generation
+ * Helper for bulk tag generation using cryptographically secure random bytes
  */
 const generateTagCodes = (prefix = "TAG", count = 1) => {
-  const codes = [];
-  const timestamp = Date.now().toString(36).toUpperCase();
-  
-  for (let i = 0; i < count; i++) {
-    const random = Math.random().toString(36).substring(2, 8).toUpperCase();
-    const sequential = String(i + 1).padStart(4, '0');
-    codes.push(`${prefix}-${timestamp}-${sequential}`);
+  const cleanPrefix = (prefix || "TAG").trim().toUpperCase();
+  const codeSet = new Set();
+  const maxAttempts = count * 10;
+  let attempts = 0;
+
+  while (codeSet.size < count && attempts < maxAttempts) {
+    attempts++;
+    const code = generateSecureTagCode(cleanPrefix);
+    codeSet.add(code);
   }
-  
-  return codes;
+
+  if (codeSet.size < count) {
+    throw new AppError(
+      httpStatus.INTERNAL_SERVER_ERROR,
+      "Failed to generate sufficient unique tag codes"
+    );
+  }
+
+  return Array.from(codeSet);
 };
 
 /**
  * BULK CREATE TAGS - Admin Feature
+ * Implements SEC-04 exact quantity guarantee with multi-round replenishment and batch tracking
  */
-const bulkCreateTags = async (count, prefix = "TAG") => {
-  if (count < 1 || count > 10000) {
+const bulkCreateTags = async (count, prefix = "TAG", adminUserId = null, batchType = "production") => {
+  if (count < 1 || count > 5000) {
     throw new AppError(
       httpStatus.BAD_REQUEST,
-      "Count must be between 1 and 10,000"
+      "Count must be between 1 and 5,000"
     );
   }
 
-  // Generate unique tag codes
-  const tagCodes = generateTagCodes(prefix, count);
-  
-  // Check for existing tags
-  const existingTags = await tagRepository.getAllTags({ 
-    search: prefix,
-    limit: 10000 
-  });
-  
-  const existingCodes = new Set(existingTags.data.map(t => t.tagCode));
-  const newCodes = tagCodes.filter(code => !existingCodes.has(code));
+  const cleanPrefix = (prefix || "TAG").trim().toUpperCase();
+  const validBatchType = batchType === "testing" ? "testing" : "production";
+  const dateStr = new Date().toISOString().replace(/[-:T.]/g, "").slice(0, 14);
+  const randomSuffix = crypto.randomBytes(4).toString("hex").toUpperCase();
+  const batchId = `BATCH-${dateStr}-${randomSuffix}`;
 
-  if (newCodes.length === 0) {
-    throw new AppError(
-      httpStatus.CONFLICT,
-      "All generated tag codes already exist. Try a different prefix."
-    );
+  // Create initial batch tracking record in pending/processing state
+  let tagBatch;
+  try {
+    tagBatch = await TagBatch.create({
+      batchId,
+      prefix: cleanPrefix,
+      requestedQuantity: count,
+      createdQuantity: 0,
+      status: "processing",
+      batchType: validBatchType,
+      createdBy: adminUserId || null,
+    });
+  } catch (err) {
+    logger.error("Failed to create TagBatch record:", err);
+    throw new AppError(httpStatus.INTERNAL_SERVER_ERROR, "Failed to initialize batch tracking");
   }
 
-  // Create tags in batches
-  const result = await tagRepository.bulkCreateTags(newCodes);
-  
-  logger.info(`✅ Bulk created ${result.total} tags (${result.failed.length} failed)`);
-  
-  return {
-    total: result.total,
-    created: result.success.length,
-    failed: result.failed,
-    warning: result.failed.length > 0 ? "Some tags failed to create (duplicates)" : null,
-  };
+  let totalCreated = 0;
+  const MAX_RETRY_ROUNDS = 5;
+  let rounds = 0;
+
+  try {
+    while (totalCreated < count && rounds < MAX_RETRY_ROUNDS) {
+      rounds++;
+      const needed = count - totalCreated;
+      const candidates = generateTagCodes(cleanPrefix, needed);
+
+      // Pre-filter against existing codes in MongoDB
+      const existing = await Tag.find({ tagCode: { $in: candidates } }).select("tagCode").lean();
+      const existingCodeSet = new Set(existing.map((t) => t.tagCode));
+      const freshCandidates = candidates.filter((code) => !existingCodeSet.has(code));
+
+      if (freshCandidates.length > 0) {
+        const insertResult = await tagRepository.bulkCreateTags(freshCandidates, 250, batchId);
+        totalCreated += insertResult.success.length;
+      }
+    }
+
+    if (totalCreated < count) {
+      tagBatch.status = "failed";
+      tagBatch.createdQuantity = totalCreated;
+      tagBatch.errorMessage = `Could not reach exact requested quantity ${count}. Inserted ${totalCreated} tags before retry exhaustion.`;
+      await tagBatch.save();
+
+      throw new AppError(
+        httpStatus.CONFLICT,
+        `Exact quantity could not be met. Created ${totalCreated} out of ${count} tags after ${rounds} retry rounds.`
+      );
+    }
+
+    // Verify actual persisted count in MongoDB before marking completed
+    const verifiedCount = await Tag.countDocuments({ batchId });
+    if (verifiedCount < count) {
+      tagBatch.status = "failed";
+      tagBatch.createdQuantity = verifiedCount;
+      tagBatch.errorMessage = `Database verification failed: expected ${count}, found ${verifiedCount}.`;
+      await tagBatch.save();
+
+      throw new AppError(
+        httpStatus.CONFLICT,
+        `Exact quantity verification failed. Persisted ${verifiedCount} out of ${count} tags.`
+      );
+    }
+
+    // Success - update TagBatch record
+    tagBatch.status = "completed";
+    tagBatch.createdQuantity = verifiedCount;
+    await tagBatch.save();
+
+    logger.info(`✅ Successfully bulk created and verified ${verifiedCount} tags for ${batchId}`);
+
+    return {
+      batchId: tagBatch.batchId,
+      total: verifiedCount,
+      created: verifiedCount,
+      failed: [],
+      status: "completed",
+    };
+  } catch (error) {
+    if (tagBatch && tagBatch.status !== "failed" && tagBatch.status !== "completed") {
+      tagBatch.status = "failed";
+      tagBatch.createdQuantity = totalCreated;
+      tagBatch.errorMessage = error.message;
+      await tagBatch.save().catch(() => {});
+    }
+    throw error;
+  }
 };
 
 /**
@@ -312,6 +480,526 @@ const getTagLifecycleStats = async () => {
   };
 };
 
+/**
+ * GET CANONICAL PUBLIC TAG URL
+ * Returns canonical public scan URL: ${clientUrl}/t/${tagCode}
+ */
+const getPublicTagUrl = (tagCode) => {
+  let base = (env.clientUrl || "https://myinspiretag-frontend.vercel.app").replace(/\/+$/, "");
+  if (env.isProduction && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(base)) {
+    base = "https://myinspiretag-frontend.vercel.app";
+  }
+  return `${base}/t/${tagCode}`;
+};
+
+/**
+ * GET ALL BATCHES
+ * Includes real-time tag counts (available, claimed, total remaining)
+ */
+const getAllBatches = async (query = {}) => {
+  const { page = 1, limit = 10, includeArchived = "false" } = query;
+  const skip = (Number(page) - 1) * Number(limit);
+  const showArchived = includeArchived === "true";
+
+  const pipeline = [];
+
+  if (!showArchived) {
+    pipeline.push({ $match: { isArchived: { $ne: true } } });
+  }
+
+  pipeline.push(
+    {
+      $lookup: {
+        from: Tag.collection.name,
+        let: { bId: "$batchId" },
+        pipeline: [
+          { $match: { $expr: { $eq: ["$batchId", "$$bId"] } } },
+          {
+            $project: {
+              _id: 0,
+              isActive: 1,
+              isActivated: 1,
+              owner: 1,
+              assignedOrderId: 1,
+            },
+          },
+        ],
+        as: "batchTags",
+      },
+    },
+    {
+      $addFields: {
+        remainingCount: { $size: "$batchTags" },
+        availableCount: {
+          $size: {
+            $filter: {
+              input: "$batchTags",
+              as: "t",
+              cond: {
+                $and: [
+                  { $eq: ["$$t.isActive", true] },
+                  { $eq: ["$$t.isActivated", false] },
+                  { $eq: ["$$t.owner", null] },
+                  { $eq: ["$$t.assignedOrderId", null] },
+                ],
+              },
+            },
+          },
+        },
+        claimedCount: {
+          $size: {
+            $filter: {
+              input: "$batchTags",
+              as: "t",
+              cond: {
+                $or: [
+                  { $eq: ["$$t.isActivated", true] },
+                  { $ne: ["$$t.owner", null] },
+                  { $ne: ["$$t.assignedOrderId", null] },
+                ],
+              },
+            },
+          },
+        },
+      },
+    },
+    { $project: { batchTags: 0 } }
+  );
+
+  if (!showArchived) {
+    pipeline.push({
+      $match: {
+        $or: [{ remainingCount: { $gt: 0 } }, { status: "processing" }],
+      },
+    });
+  }
+
+  pipeline.push(
+    { $sort: { createdAt: -1 } },
+    {
+      $facet: {
+        data: [{ $skip: skip }, { $limit: Number(limit) }],
+        total: [{ $count: "count" }],
+      },
+    }
+  );
+
+  const [aggResult] = await TagBatch.aggregate(pipeline);
+  const rawBatches = aggResult?.data || [];
+  const total = aggResult?.total?.[0]?.count || 0;
+
+  const enrichedBatches = await TagBatch.populate(rawBatches, {
+    path: "createdBy",
+    select: "name email",
+  });
+
+  return {
+    data: enrichedBatches,
+    meta: {
+      page: Number(page),
+      limit: Number(limit),
+      total,
+      totalPage: Math.ceil(total / Number(limit)),
+    },
+  };
+};
+
+/**
+ * GET BATCH BY ID
+ */
+const getBatchById = async (batchId) => {
+  const batch = await TagBatch.findOne({ batchId }).populate("createdBy", "name email").lean();
+  if (!batch) {
+    throw new AppError(httpStatus.NOT_FOUND, "Batch not found");
+  }
+
+  const tagStats = await Tag.aggregate([
+    { $match: { batchId: batch.batchId } },
+    {
+      $group: {
+        _id: "$batchId",
+        remainingCount: { $sum: 1 },
+        availableCount: {
+          $sum: {
+            $cond: [
+              {
+                $and: [
+                  { $eq: ["$isActive", true] },
+                  { $eq: ["$isActivated", false] },
+                  { $eq: ["$owner", null] },
+                  { $eq: ["$assignedOrderId", null] },
+                ],
+              },
+              1,
+              0,
+            ],
+          },
+        },
+        claimedCount: {
+          $sum: {
+            $cond: [
+              {
+                $or: [
+                  { $eq: ["$isActivated", true] },
+                  { $ne: ["$owner", null] },
+                  { $ne: ["$assignedOrderId", null] },
+                ],
+              },
+              1,
+              0,
+            ],
+          },
+        },
+      },
+    },
+  ]);
+
+  const stat = tagStats[0] || { remainingCount: 0, availableCount: 0, claimedCount: 0 };
+
+  return {
+    ...batch,
+    remainingCount: stat.remainingCount,
+    availableCount: stat.availableCount,
+    claimedCount: stat.claimedCount,
+  };
+};
+
+/**
+ * DELETE BATCH ELIGIBLE TAGS
+ * Safely deletes only eligible tags belonging to a batch while preserving protected/claimed/order tags.
+ * Updates batch statistics accurately.
+ */
+const deleteBatchTags = async (batchId) => {
+  const batch = await TagBatch.findOne({ batchId });
+  if (!batch) {
+    throw new AppError(httpStatus.NOT_FOUND, "Batch not found");
+  }
+
+  // Find all remaining tags belonging to this specific batch
+  const tags = await Tag.find({ batchId: batch.batchId });
+  if (tags.length === 0) {
+    return {
+      batchId: batch.batchId,
+      total: 0,
+      deleted: 0,
+      skipped: 0,
+      failures: [],
+      remainingCount: 0,
+    };
+  }
+
+  // Get all active order tag IDs in bulk
+  const assignedTagIdsSet = new Set(
+    (await tagRepository.getAssignedTagIdsFromActiveOrders()).map((id) => id.toString())
+  );
+
+  const eligibleIds = [];
+  const failures = [];
+
+  for (const tag of tags) {
+    const idStr = tag._id.toString();
+
+    if (tag.isActivated) {
+      failures.push({ tagCode: tag.tagCode, reason: "Tag is already activated" });
+      continue;
+    }
+
+    if (tag.owner) {
+      failures.push({ tagCode: tag.tagCode, reason: "Tag is assigned to a user" });
+      continue;
+    }
+
+    if (tag.assignedOrderId || assignedTagIdsSet.has(idStr)) {
+      failures.push({ tagCode: tag.tagCode, reason: "Tag is linked to an active order" });
+      continue;
+    }
+
+    eligibleIds.push(tag._id);
+  }
+
+  let deletedCount = 0;
+  // Chunked deletion (batches of 500) to protect database performance on large batches
+  const CHUNK_SIZE = 500;
+  for (let i = 0; i < eligibleIds.length; i += CHUNK_SIZE) {
+    const chunk = eligibleIds.slice(i, i + CHUNK_SIZE);
+    const deleteResult = await Tag.deleteMany({ _id: { $in: chunk } });
+    deletedCount += deleteResult.deletedCount || chunk.length;
+  }
+
+  const remainingCount = tags.length - deletedCount;
+
+  // Update TagBatch record with new live createdQuantity
+  batch.createdQuantity = remainingCount;
+  if (remainingCount === 0) {
+    batch.isArchived = true;
+    batch.errorMessage = "All batch tags deleted by administrator";
+  }
+  await batch.save();
+
+  logger.info(
+    `Batch delete: batchId=${batch.batchId}, total=${tags.length}, deleted=${deletedCount}, skipped=${failures.length}, remaining=${remainingCount}`
+  );
+
+  return {
+    batchId: batch.batchId,
+    total: tags.length,
+    deleted: deletedCount,
+    skipped: failures.length,
+    failures,
+    remainingCount,
+  };
+};
+
+const escapeCsvCell = (value) => {
+  const str = String(value ?? "");
+  return `"${str.replace(/"/g, '""')}"`;
+};
+
+/**
+ * Shared streaming ZIP helper for both batch and selected-tags exports.
+ * Deduplicates by tagCode, generates QR PNGs in bounded micro-batches of 10,
+ * and aborts cleanly if the client disconnects.
+ */
+const streamQrZipArchive = async ({ tags, includeBatchIdColumn, batchIdForCsv, filename, res }) => {
+  res.setHeader("Content-Type", "application/zip");
+  res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+  res.setHeader("Cache-Control", "no-cache");
+
+  const archive = new ZipArchive({ zlib: { level: 6 } });
+  let clientDisconnected = false;
+
+  res.on("close", () => {
+    if (!res.writableEnded) {
+      clientDisconnected = true;
+      archive.abort();
+    }
+  });
+
+  archive.on("error", (err) => {
+    logger.error("ZIP streaming error:", err);
+    if (!res.headersSent) {
+      res.status(httpStatus.INTERNAL_SERVER_ERROR).send("Error generating ZIP");
+    }
+  });
+
+  archive.pipe(res);
+
+  let csvContent = includeBatchIdColumn
+    ? "Batch ID,Tag Code,Public QR URL,Status,Created At\n"
+    : "Tag Code,Public QR URL,Status,Created At\n";
+
+  const seenCodes = new Set();
+  const uniqueTags = [];
+  for (const tag of tags) {
+    if (tag.tagCode && !seenCodes.has(tag.tagCode)) {
+      seenCodes.add(tag.tagCode);
+      uniqueTags.push(tag);
+    }
+  }
+
+  const QR_CHUNK_SIZE = 10;
+  for (let i = 0; i < uniqueTags.length; i += QR_CHUNK_SIZE) {
+    if (clientDisconnected) break;
+
+    const chunk = uniqueTags.slice(i, i + QR_CHUNK_SIZE);
+    const buffers = await Promise.all(
+      chunk.map(async (tag) => {
+        const url = getPublicTagUrl(tag.tagCode);
+        const status = !tag.isActive ? "Disabled" : tag.isActivated ? "Claimed" : "Available";
+        const dateStr = tag.createdAt ? new Date(tag.createdAt).toISOString() : new Date().toISOString();
+
+        const row = includeBatchIdColumn
+          ? [batchIdForCsv, tag.tagCode, url, status, dateStr]
+          : [tag.tagCode, url, status, dateStr];
+        csvContent += row.map(escapeCsvCell).join(",") + "\n";
+
+        const qrBuffer = await QRCode.toBuffer(url, {
+          type: "png",
+          width: 400,
+          margin: 2,
+          errorCorrectionLevel: "H",
+        });
+
+        return { tagCode: tag.tagCode, qrBuffer };
+      })
+    );
+
+    if (clientDisconnected) break;
+
+    for (const { tagCode, qrBuffer } of buffers) {
+      archive.append(qrBuffer, { name: `QR-Codes/${tagCode}.png` });
+    }
+  }
+
+  if (!clientDisconnected) {
+    archive.append(csvContent, { name: "manifest.csv" });
+    await archive.finalize();
+  }
+};
+
+/**
+ * EXPORT BATCH CSV
+ * Generates UTF-8 CSV string with exact matching public URLs
+ */
+const exportBatchCsv = async (batchId) => {
+  const batch = await getBatchById(batchId);
+  const tags = await Tag.find({ batchId: batch.batchId })
+    .select("tagCode isActive isActivated createdAt")
+    .sort({ createdAt: 1 })
+    .lean();
+
+  if (!tags || tags.length === 0) {
+    throw new AppError(httpStatus.NOT_FOUND, "No tags found for this batch");
+  }
+
+  const seenCodes = new Set();
+  let csv = "Batch ID,Tag Code,Public QR URL,Status,Created At\n";
+  for (const tag of tags) {
+    if (!tag.tagCode || seenCodes.has(tag.tagCode)) continue;
+    seenCodes.add(tag.tagCode);
+    const url = getPublicTagUrl(tag.tagCode);
+    const status = !tag.isActive ? "Disabled" : tag.isActivated ? "Claimed" : "Available";
+    const dateStr = tag.createdAt ? new Date(tag.createdAt).toISOString() : new Date().toISOString();
+    csv += [batch.batchId, tag.tagCode, url, status, dateStr].map(escapeCsvCell).join(",") + "\n";
+  }
+
+  return {
+    csv,
+    filename: `MyInspireTag-Batch-${batch.batchId}.csv`,
+    count: seenCodes.size,
+  };
+};
+
+/**
+ * STREAM BATCH ZIP
+ * Streams a ZIP archive directly to the response containing QR-Codes/*.png and manifest.csv
+ */
+const streamBatchZip = async (batchId, res) => {
+  const batch = await getBatchById(batchId);
+  const tags = await Tag.find({ batchId: batch.batchId })
+    .select("tagCode isActive isActivated createdAt")
+    .sort({ createdAt: 1 })
+    .lean();
+
+  if (!tags || tags.length === 0) {
+    throw new AppError(httpStatus.NOT_FOUND, "No tags found for this batch");
+  }
+
+  await streamQrZipArchive({
+    tags,
+    includeBatchIdColumn: true,
+    batchIdForCsv: batch.batchId,
+    filename: `MyInspireTag-Batch-${batch.batchId}.zip`,
+    res,
+  });
+};
+
+/**
+ * EXPORT SELECTED TAGS CSV
+ * Generates UTF-8 CSV string for arbitrary list of tag IDs
+ */
+const exportSelectedCsv = async (tagIds) => {
+  if (!Array.isArray(tagIds) || tagIds.length === 0) {
+    throw new AppError(httpStatus.BAD_REQUEST, "tagIds array is required");
+  }
+
+  const tags = await Tag.find({ _id: { $in: tagIds } })
+    .select("tagCode isActive isActivated createdAt")
+    .sort({ createdAt: 1 })
+    .lean();
+
+  if (!tags || tags.length === 0) {
+    throw new AppError(httpStatus.NOT_FOUND, "No tags found for the selected IDs");
+  }
+
+  const seenCodes = new Set();
+  let csv = "Tag Code,Public QR URL,Status,Created At\n";
+  for (const tag of tags) {
+    if (!tag.tagCode || seenCodes.has(tag.tagCode)) continue;
+    seenCodes.add(tag.tagCode);
+    const url = getPublicTagUrl(tag.tagCode);
+    const status = !tag.isActive ? "Disabled" : tag.isActivated ? "Claimed" : "Available";
+    const dateStr = tag.createdAt ? new Date(tag.createdAt).toISOString() : new Date().toISOString();
+    csv += [tag.tagCode, url, status, dateStr].map(escapeCsvCell).join(",") + "\n";
+  }
+
+  return {
+    csv,
+    filename: `myinspiretag-selected-tags.csv`,
+    count: seenCodes.size,
+  };
+};
+
+/**
+ * STREAM SELECTED TAGS ZIP
+ * Streams a ZIP archive directly to the response containing QR-Codes/*.png and manifest.csv for selected tag IDs
+ */
+const streamSelectedZip = async (tagIds, res) => {
+  if (!Array.isArray(tagIds) || tagIds.length === 0) {
+    throw new AppError(httpStatus.BAD_REQUEST, "tagIds array is required");
+  }
+
+  const tags = await Tag.find({ _id: { $in: tagIds } })
+    .select("tagCode isActive isActivated createdAt")
+    .sort({ createdAt: 1 })
+    .lean();
+
+  if (!tags || tags.length === 0) {
+    throw new AppError(httpStatus.NOT_FOUND, "No tags found for the selected IDs");
+  }
+
+  await streamQrZipArchive({
+    tags,
+    includeBatchIdColumn: false,
+    batchIdForCsv: null,
+    filename: "MyInspireTag-Selected-QR-Codes.zip",
+    res,
+  });
+};
+
+/**
+ * GET TAG DASHBOARD STATS
+ * Computes database-wide tag counts using MongoDB aggregation
+ */
+const getTagDashboardStats = async () => {
+  const stats = await Tag.aggregate([
+    {
+      $group: {
+        _id: null,
+        total: { $sum: 1 },
+        activated: { $sum: { $cond: [{ $eq: ["$isActivated", true] }, 1, 0] } },
+        pending: {
+          $sum: {
+            $cond: [
+              { $and: [{ $eq: ["$isActivated", false] }, { $eq: ["$isActive", true] }] },
+              1,
+              0,
+            ],
+          },
+        },
+        disabled: { $sum: { $cond: [{ $eq: ["$isActive", false] }, 1, 0] } },
+        free: { $sum: { $cond: [{ $eq: ["$subscriptionType", "free"] }, 1, 0] } },
+        subscriber: { $sum: { $cond: [{ $eq: ["$subscriptionType", "subscriber"] }, 1, 0] } },
+        assigned: { $sum: { $cond: [{ $ne: ["$owner", null] }, 1, 0] } },
+        unassigned: { $sum: { $cond: [{ $eq: ["$owner", null] }, 1, 0] } },
+      },
+    },
+  ]);
+
+  return (
+    stats[0] || {
+      total: 0,
+      activated: 0,
+      pending: 0,
+      disabled: 0,
+      free: 0,
+      subscriber: 0,
+      assigned: 0,
+      unassigned: 0,
+    }
+  );
+};
+
 // ================================
 // EXPORTS
 // ================================
@@ -331,9 +1019,19 @@ export default {
   
   // NEW FUNCTIONS
   bulkCreateTags,
+  bulkDeleteTags,
+  deleteBatchTags,
+  getAllBatches,
+  getBatchById,
+  exportBatchCsv,
+  streamBatchZip,
+  exportSelectedCsv,
+  streamSelectedZip,
+  getPublicTagUrl,
   getTagInventoryStatus,
   getUnassignedTagCount,
   checkTagAvailabilityForOrder,
   getTagLifecycleStats,
+  getTagDashboardStats,
   generateTagCodes,
 };
