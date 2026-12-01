@@ -496,77 +496,98 @@ const getPublicTagUrl = (tagCode) => {
 const getAllBatches = async (query = {}) => {
   const { page = 1, limit = 10, includeArchived = "false" } = query;
   const skip = (Number(page) - 1) * Number(limit);
-  const filter =
-    includeArchived === "true"
-      ? {}
-      : {
-          isArchived: { $ne: true },
-          $or: [{ createdQuantity: { $gt: 0 } }, { status: "processing" }],
-        };
+  const showArchived = includeArchived === "true";
 
-  const [batches, total] = await Promise.all([
-    TagBatch.find(filter)
-      .populate("createdBy", "name email")
-      .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(Number(limit))
-      .lean(),
-    TagBatch.countDocuments(filter),
-  ]);
+  const pipeline = [];
 
-  // Aggregate current live tag counts for these batches
-  const batchIds = batches.map((b) => b.batchId);
-  const tagStats = await Tag.aggregate([
-    { $match: { batchId: { $in: batchIds } } },
+  if (!showArchived) {
+    pipeline.push({ $match: { isArchived: { $ne: true } } });
+  }
+
+  pipeline.push(
     {
-      $group: {
-        _id: "$batchId",
-        remainingCount: { $sum: 1 },
+      $lookup: {
+        from: Tag.collection.name,
+        let: { bId: "$batchId" },
+        pipeline: [
+          { $match: { $expr: { $eq: ["$batchId", "$$bId"] } } },
+          {
+            $project: {
+              _id: 0,
+              isActive: 1,
+              isActivated: 1,
+              owner: 1,
+              assignedOrderId: 1,
+            },
+          },
+        ],
+        as: "batchTags",
+      },
+    },
+    {
+      $addFields: {
+        remainingCount: { $size: "$batchTags" },
         availableCount: {
-          $sum: {
-            $cond: [
-              {
+          $size: {
+            $filter: {
+              input: "$batchTags",
+              as: "t",
+              cond: {
                 $and: [
-                  { $eq: ["$isActive", true] },
-                  { $eq: ["$isActivated", false] },
-                  { $eq: ["$owner", null] },
-                  { $eq: ["$assignedOrderId", null] },
+                  { $eq: ["$$t.isActive", true] },
+                  { $eq: ["$$t.isActivated", false] },
+                  { $eq: ["$$t.owner", null] },
+                  { $eq: ["$$t.assignedOrderId", null] },
                 ],
               },
-              1,
-              0,
-            ],
+            },
           },
         },
         claimedCount: {
-          $sum: {
-            $cond: [
-              {
+          $size: {
+            $filter: {
+              input: "$batchTags",
+              as: "t",
+              cond: {
                 $or: [
-                  { $eq: ["$isActivated", true] },
-                  { $ne: ["$owner", null] },
-                  { $ne: ["$assignedOrderId", null] },
+                  { $eq: ["$$t.isActivated", true] },
+                  { $ne: ["$$t.owner", null] },
+                  { $ne: ["$$t.assignedOrderId", null] },
                 ],
               },
-              1,
-              0,
-            ],
+            },
           },
         },
       },
     },
-  ]);
+    { $project: { batchTags: 0 } }
+  );
 
-  const statsMap = new Map(tagStats.map((s) => [s._id, s]));
+  if (!showArchived) {
+    pipeline.push({
+      $match: {
+        $or: [{ remainingCount: { $gt: 0 } }, { status: "processing" }],
+      },
+    });
+  }
 
-  const enrichedBatches = batches.map((b) => {
-    const stat = statsMap.get(b.batchId) || { remainingCount: 0, availableCount: 0, claimedCount: 0 };
-    return {
-      ...b,
-      remainingCount: stat.remainingCount,
-      availableCount: stat.availableCount,
-      claimedCount: stat.claimedCount,
-    };
+  pipeline.push(
+    { $sort: { createdAt: -1 } },
+    {
+      $facet: {
+        data: [{ $skip: skip }, { $limit: Number(limit) }],
+        total: [{ $count: "count" }],
+      },
+    }
+  );
+
+  const [aggResult] = await TagBatch.aggregate(pipeline);
+  const rawBatches = aggResult?.data || [];
+  const total = aggResult?.total?.[0]?.count || 0;
+
+  const enrichedBatches = await TagBatch.populate(rawBatches, {
+    path: "createdBy",
+    select: "name email",
   });
 
   return {
