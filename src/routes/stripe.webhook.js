@@ -9,7 +9,6 @@ import logger from "../utils/logger.js";
 import auth from "../middlewares/auth.middleware.js";
 import roles from "../constants/roles.js";
 
-
 const router = express.Router();
 
 // Healthcheck GET endpoint for verifying webhook URL reachability
