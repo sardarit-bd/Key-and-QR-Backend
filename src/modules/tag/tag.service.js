@@ -480,17 +480,18 @@ const getPublicTagUrl = (tagCode) => {
  * Includes real-time tag counts (available, claimed, total remaining)
  */
 const getAllBatches = async (query = {}) => {
-  const { page = 1, limit = 10 } = query;
+  const { page = 1, limit = 10, includeArchived = "false" } = query;
   const skip = (Number(page) - 1) * Number(limit);
+  const filter = includeArchived === "true" ? {} : { isArchived: { $ne: true } };
 
   const [batches, total] = await Promise.all([
-    TagBatch.find()
+    TagBatch.find(filter)
       .populate("createdBy", "name email")
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(Number(limit))
       .lean(),
-    TagBatch.countDocuments(),
+    TagBatch.countDocuments(filter),
   ]);
 
   // Aggregate current live tag counts for these batches
@@ -686,6 +687,7 @@ const deleteBatchTags = async (batchId) => {
   // Update TagBatch record with new live createdQuantity
   batch.createdQuantity = remainingCount;
   if (remainingCount === 0) {
+    batch.isArchived = true;
     batch.errorMessage = "All batch tags deleted by administrator";
   }
   await batch.save();

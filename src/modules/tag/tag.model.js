@@ -59,5 +59,8 @@ const tagSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+tagSchema.index({ createdAt: -1 });
+tagSchema.index({ isActive: 1, isActivated: 1, owner: 1, assignedOrderId: 1 });
+
 const Tag = mongoose.model("Tag", tagSchema);
 export default Tag;
