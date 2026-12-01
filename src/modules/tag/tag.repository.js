@@ -15,12 +15,26 @@ const findByTagCode = async (tagCode) => {
 };
 
 const getAllTags = async (query = {}) => {
-  const { page = 1, limit = 10, search, isActivated, isActive, unused, subscriptionType, status } = query;
+  const { page = 1, limit = 10, search, batchId, isActivated, isActive, unused, subscriptionType, status } = query;
 
   const filter = {};
 
+  if (batchId) {
+    filter.batchId = String(batchId).trim();
+  }
+
   if (search) {
-    filter.tagCode = { $regex: search, $options: "i" };
+    const normalizedSearch = String(search).trim().toUpperCase();
+    if (normalizedSearch) {
+      const escaped = normalizedSearch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (normalizedSearch.startsWith("BATCH-")) {
+        filter.batchId = { $regex: `^${escaped}` };
+      } else if (/^[A-Z0-9_-]+-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{5}(-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{5}){3}$/.test(normalizedSearch)) {
+        filter.tagCode = normalizedSearch;
+      } else {
+        filter.tagCode = { $regex: `^${escaped}` };
+      }
+    }
   }
 
   if (isActivated !== undefined) {
@@ -78,7 +92,8 @@ const getAllTags = async (query = {}) => {
       })
       .sort({ createdAt: -1 })
       .skip(skip)
-      .limit(parseInt(limit)),
+      .limit(parseInt(limit))
+      .lean(),
     Tag.countDocuments(filter),
   ]);
 
@@ -88,17 +103,18 @@ const getAllTags = async (query = {}) => {
   let tagAssignments = [];
   let userAssignments = [];
 
-  try {
-    const QuoteAssignment = mongoose.model("QuoteAssignment");
-    [tagAssignments, userAssignments] = await Promise.all([
-      QuoteAssignment.find({
-        tag: { $in: tagIds },
-        assignmentType: "tag",
-        isActive: true,
-      })
-        .populate("quote", "text category author image renderedImages editorData")
-        .sort({ priority: -1, createdAt: -1 })
-        .lean(),
+  if (tagIds.length > 0) {
+    try {
+      const QuoteAssignment = mongoose.model("QuoteAssignment");
+      [tagAssignments, userAssignments] = await Promise.all([
+        QuoteAssignment.find({
+          tag: { $in: tagIds },
+          assignmentType: "tag",
+          isActive: true,
+        })
+          .populate("quote", "text category author image renderedImages editorData")
+          .sort({ priority: -1, createdAt: -1 })
+          .lean(),
       ownerIds.length > 0
         ? QuoteAssignment.find({
             user: { $in: ownerIds },
@@ -110,8 +126,9 @@ const getAllTags = async (query = {}) => {
             .lean()
         : [],
     ]);
-  } catch (err) {
-    logger.warn("Failed to fetch quote assignments for tags:", err?.message || err);
+    } catch (err) {
+      logger.warn("Failed to fetch quote assignments for tags:", err?.message || err);
+    }
   }
 
   const tagAssignmentMap = new Map();
@@ -432,7 +449,7 @@ const getTagAvailabilityStatus = async () => {
  * BULK CREATE TAGS
  * For admin inventory management
  */
-const bulkCreateTags = async (tagCodes, batchSize = 100) => {
+const bulkCreateTags = async (tagCodes, batchSize = 250, batchId = null) => {
   const results = {
     success: [],
     failed: [],
@@ -441,33 +458,39 @@ const bulkCreateTags = async (tagCodes, batchSize = 100) => {
 
   for (let i = 0; i < tagCodes.length; i += batchSize) {
     const batch = tagCodes.slice(i, i + batchSize);
-    const tags = batch.map(code => ({
+    const tags = batch.map((code) => ({
       tagCode: code,
       isActive: true,
       isActivated: false,
+      owner: null,
+      assignedOrderId: null,
+      batchId: batchId || null,
     }));
 
     try {
       const inserted = await Tag.insertMany(tags, { ordered: false });
       results.success.push(...inserted);
       results.total += inserted.length;
-      logger.info(`✅ Created ${inserted.length} tags in batch ${i / batchSize + 1}`);
+      logger.info(`✅ Created ${inserted.length} tags in batch ${Math.floor(i / batchSize) + 1}`);
     } catch (error) {
       if (error.writeErrors) {
         for (const writeError of error.writeErrors) {
           if (writeError.code === 11000) {
             results.failed.push({
-              code: writeError.op.tagCode,
+              code: writeError.op?.tagCode || writeError.err?.op?.tagCode,
               error: "Duplicate tag code",
             });
           } else {
             results.failed.push({
-              code: writeError.op.tagCode,
+              code: writeError.op?.tagCode || writeError.err?.op?.tagCode,
               error: writeError.errmsg,
             });
           }
         }
-        results.total += error.insertedDocs?.length || 0;
+        if (error.insertedDocs && error.insertedDocs.length > 0) {
+          results.success.push(...error.insertedDocs);
+          results.total += error.insertedDocs.length;
+        }
       } else {
         throw error;
       }

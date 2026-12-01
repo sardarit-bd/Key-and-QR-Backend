@@ -36,7 +36,8 @@ const getAllProducts = async ({
       .populate("categoryId", "name slug")
       .sort({ createdAt: -1 })
       .skip(skip)
-      .limit(limit),
+      .limit(limit)
+      .lean(),
     Product.countDocuments(filter),
   ]);
 
@@ -98,7 +99,7 @@ const searchProducts = async ({ q, page = 1, limit = 10 }) => {
   };
 
   const [data, total] = await Promise.all([
-    Product.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit),
+    Product.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
     Product.countDocuments(filter),
   ]);
 
