@@ -39,6 +39,14 @@ router.put(
 
 // ==================== ADMIN ONLY ROUTES ====================
 
+// Get database-wide tag statistics
+router.get(
+  "/stats",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  tagController.getTagStats
+);
+
 // Tag batches list
 router.get(
   "/batches",

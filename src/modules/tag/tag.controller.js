@@ -302,6 +302,9 @@ const exportBatchCsv = catchAsync(async (req, res) => {
 
 const exportBatchZip = catchAsync(async (req, res) => {
   const { batchId } = req.params;
+  if (typeof res.setTimeout === "function") {
+    res.setTimeout(180000);
+  }
   await tagService.streamBatchZip(batchId, res);
 });
 
@@ -340,7 +343,21 @@ const exportSelectedCsv = catchAsync(async (req, res) => {
 
 const exportSelectedZip = catchAsync(async (req, res) => {
   const { tagIds } = req.body;
+  if (typeof res.setTimeout === "function") {
+    res.setTimeout(180000);
+  }
   await tagService.streamSelectedZip(tagIds, res);
+});
+
+const getTagStats = catchAsync(async (req, res) => {
+  const result = await tagService.getTagDashboardStats();
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Tag statistics retrieved successfully",
+    data: result,
+  });
 });
 
 export default {
@@ -363,4 +380,5 @@ export default {
   exportBatchZip,
   exportSelectedCsv,
   exportSelectedZip,
+  getTagStats,
 };
