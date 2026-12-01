@@ -360,17 +360,31 @@ const bulkCreateTags = async (count, prefix = "TAG", adminUserId = null, batchTy
       );
     }
 
+    // Verify actual persisted count in MongoDB before marking completed
+    const verifiedCount = await Tag.countDocuments({ batchId });
+    if (verifiedCount < count) {
+      tagBatch.status = "failed";
+      tagBatch.createdQuantity = verifiedCount;
+      tagBatch.errorMessage = `Database verification failed: expected ${count}, found ${verifiedCount}.`;
+      await tagBatch.save();
+
+      throw new AppError(
+        httpStatus.CONFLICT,
+        `Exact quantity verification failed. Persisted ${verifiedCount} out of ${count} tags.`
+      );
+    }
+
     // Success - update TagBatch record
     tagBatch.status = "completed";
-    tagBatch.createdQuantity = totalCreated;
+    tagBatch.createdQuantity = verifiedCount;
     await tagBatch.save();
 
-    logger.info(`✅ Successfully bulk created exactly ${totalCreated} tags for ${batchId}`);
+    logger.info(`✅ Successfully bulk created and verified ${verifiedCount} tags for ${batchId}`);
 
     return {
       batchId: tagBatch.batchId,
-      total: totalCreated,
-      created: totalCreated,
+      total: verifiedCount,
+      created: verifiedCount,
       failed: [],
       status: "completed",
     };
@@ -706,6 +720,93 @@ const deleteBatchTags = async (batchId) => {
   };
 };
 
+const escapeCsvCell = (value) => {
+  const str = String(value ?? "");
+  return `"${str.replace(/"/g, '""')}"`;
+};
+
+/**
+ * Shared streaming ZIP helper for both batch and selected-tags exports.
+ * Deduplicates by tagCode, generates QR PNGs in bounded micro-batches of 10,
+ * and aborts cleanly if the client disconnects.
+ */
+const streamQrZipArchive = async ({ tags, includeBatchIdColumn, batchIdForCsv, filename, res }) => {
+  res.setHeader("Content-Type", "application/zip");
+  res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+  res.setHeader("Cache-Control", "no-cache");
+
+  const archive = new ZipArchive({ zlib: { level: 6 } });
+  let clientDisconnected = false;
+
+  res.on("close", () => {
+    if (!res.writableEnded) {
+      clientDisconnected = true;
+      archive.abort();
+    }
+  });
+
+  archive.on("error", (err) => {
+    logger.error("ZIP streaming error:", err);
+    if (!res.headersSent) {
+      res.status(httpStatus.INTERNAL_SERVER_ERROR).send("Error generating ZIP");
+    }
+  });
+
+  archive.pipe(res);
+
+  let csvContent = includeBatchIdColumn
+    ? "Batch ID,Tag Code,Public QR URL,Status,Created At\n"
+    : "Tag Code,Public QR URL,Status,Created At\n";
+
+  const seenCodes = new Set();
+  const uniqueTags = [];
+  for (const tag of tags) {
+    if (tag.tagCode && !seenCodes.has(tag.tagCode)) {
+      seenCodes.add(tag.tagCode);
+      uniqueTags.push(tag);
+    }
+  }
+
+  const QR_CHUNK_SIZE = 10;
+  for (let i = 0; i < uniqueTags.length; i += QR_CHUNK_SIZE) {
+    if (clientDisconnected) break;
+
+    const chunk = uniqueTags.slice(i, i + QR_CHUNK_SIZE);
+    const buffers = await Promise.all(
+      chunk.map(async (tag) => {
+        const url = getPublicTagUrl(tag.tagCode);
+        const status = !tag.isActive ? "Disabled" : tag.isActivated ? "Claimed" : "Available";
+        const dateStr = tag.createdAt ? new Date(tag.createdAt).toISOString() : new Date().toISOString();
+
+        const row = includeBatchIdColumn
+          ? [batchIdForCsv, tag.tagCode, url, status, dateStr]
+          : [tag.tagCode, url, status, dateStr];
+        csvContent += row.map(escapeCsvCell).join(",") + "\n";
+
+        const qrBuffer = await QRCode.toBuffer(url, {
+          type: "png",
+          width: 400,
+          margin: 2,
+          errorCorrectionLevel: "H",
+        });
+
+        return { tagCode: tag.tagCode, qrBuffer };
+      })
+    );
+
+    if (clientDisconnected) break;
+
+    for (const { tagCode, qrBuffer } of buffers) {
+      archive.append(qrBuffer, { name: `QR-Codes/${tagCode}.png` });
+    }
+  }
+
+  if (!clientDisconnected) {
+    archive.append(csvContent, { name: "manifest.csv" });
+    await archive.finalize();
+  }
+};
+
 /**
  * EXPORT BATCH CSV
  * Generates UTF-8 CSV string with exact matching public URLs
@@ -721,19 +822,21 @@ const exportBatchCsv = async (batchId) => {
     throw new AppError(httpStatus.NOT_FOUND, "No tags found for this batch");
   }
 
+  const seenCodes = new Set();
   let csv = "Batch ID,Tag Code,Public QR URL,Status,Created At\n";
   for (const tag of tags) {
+    if (!tag.tagCode || seenCodes.has(tag.tagCode)) continue;
+    seenCodes.add(tag.tagCode);
     const url = getPublicTagUrl(tag.tagCode);
     const status = !tag.isActive ? "Disabled" : tag.isActivated ? "Claimed" : "Available";
     const dateStr = tag.createdAt ? new Date(tag.createdAt).toISOString() : new Date().toISOString();
-    // Quote and escape strings if necessary
-    csv += `"${batch.batchId}","${tag.tagCode}","${url}","${status}","${dateStr}"\n`;
+    csv += [batch.batchId, tag.tagCode, url, status, dateStr].map(escapeCsvCell).join(",") + "\n";
   }
 
   return {
     csv,
     filename: `MyInspireTag-Batch-${batch.batchId}.csv`,
-    count: tags.length,
+    count: seenCodes.size,
   };
 };
 
@@ -752,44 +855,13 @@ const streamBatchZip = async (batchId, res) => {
     throw new AppError(httpStatus.NOT_FOUND, "No tags found for this batch");
   }
 
-  const filename = `MyInspireTag-Batch-${batch.batchId}.zip`;
-
-  res.setHeader("Content-Type", "application/zip");
-  res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-  res.setHeader("Cache-Control", "no-cache");
-
-  const archive = new ZipArchive({ zlib: { level: 6 } });
-
-  archive.on("error", (err) => {
-    logger.error("ZIP streaming error:", err);
-    if (!res.headersSent) {
-      res.status(httpStatus.INTERNAL_SERVER_ERROR).send("Error generating ZIP");
-    }
+  await streamQrZipArchive({
+    tags,
+    includeBatchIdColumn: true,
+    batchIdForCsv: batch.batchId,
+    filename: `MyInspireTag-Batch-${batch.batchId}.zip`,
+    res,
   });
-
-  archive.pipe(res);
-
-  let csvContent = "Batch ID,Tag Code,Public QR URL,Status,Created At\n";
-
-  for (const tag of tags) {
-    const url = getPublicTagUrl(tag.tagCode);
-    const status = !tag.isActive ? "Disabled" : tag.isActivated ? "Claimed" : "Available";
-    const dateStr = tag.createdAt ? new Date(tag.createdAt).toISOString() : new Date().toISOString();
-    csvContent += `"${batch.batchId}","${tag.tagCode}","${url}","${status}","${dateStr}"\n`;
-
-    // Generate high-resolution PNG buffer (width 400px, errorCorrection H)
-    const qrBuffer = await QRCode.toBuffer(url, {
-      type: "png",
-      width: 400,
-      margin: 2,
-      errorCorrectionLevel: "H",
-    });
-
-    archive.append(qrBuffer, { name: `QR-Codes/${tag.tagCode}.png` });
-  }
-
-  archive.append(csvContent, { name: "manifest.csv" });
-  await archive.finalize();
 };
 
 /**
@@ -810,18 +882,21 @@ const exportSelectedCsv = async (tagIds) => {
     throw new AppError(httpStatus.NOT_FOUND, "No tags found for the selected IDs");
   }
 
+  const seenCodes = new Set();
   let csv = "Tag Code,Public QR URL,Status,Created At\n";
   for (const tag of tags) {
+    if (!tag.tagCode || seenCodes.has(tag.tagCode)) continue;
+    seenCodes.add(tag.tagCode);
     const url = getPublicTagUrl(tag.tagCode);
     const status = !tag.isActive ? "Disabled" : tag.isActivated ? "Claimed" : "Available";
     const dateStr = tag.createdAt ? new Date(tag.createdAt).toISOString() : new Date().toISOString();
-    csv += `"${tag.tagCode}","${url}","${status}","${dateStr}"\n`;
+    csv += [tag.tagCode, url, status, dateStr].map(escapeCsvCell).join(",") + "\n";
   }
 
   return {
     csv,
     filename: `myinspiretag-selected-tags.csv`,
-    count: tags.length,
+    count: seenCodes.size,
   };
 };
 
@@ -843,43 +918,13 @@ const streamSelectedZip = async (tagIds, res) => {
     throw new AppError(httpStatus.NOT_FOUND, "No tags found for the selected IDs");
   }
 
-  const filename = "MyInspireTag-Selected-QR-Codes.zip";
-
-  res.setHeader("Content-Type", "application/zip");
-  res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-  res.setHeader("Cache-Control", "no-cache");
-
-  const archive = new ZipArchive({ zlib: { level: 6 } });
-
-  archive.on("error", (err) => {
-    logger.error("ZIP streaming error:", err);
-    if (!res.headersSent) {
-      res.status(httpStatus.INTERNAL_SERVER_ERROR).send("Error generating ZIP");
-    }
+  await streamQrZipArchive({
+    tags,
+    includeBatchIdColumn: false,
+    batchIdForCsv: null,
+    filename: "MyInspireTag-Selected-QR-Codes.zip",
+    res,
   });
-
-  archive.pipe(res);
-
-  let csvContent = "Tag Code,Public QR URL,Status,Created At\n";
-
-  for (const tag of tags) {
-    const url = getPublicTagUrl(tag.tagCode);
-    const status = !tag.isActive ? "Disabled" : tag.isActivated ? "Claimed" : "Available";
-    const dateStr = tag.createdAt ? new Date(tag.createdAt).toISOString() : new Date().toISOString();
-    csvContent += `"${tag.tagCode}","${url}","${status}","${dateStr}"\n`;
-
-    const qrBuffer = await QRCode.toBuffer(url, {
-      type: "png",
-      width: 400,
-      margin: 2,
-      errorCorrectionLevel: "H",
-    });
-
-    archive.append(qrBuffer, { name: `QR-Codes/${tag.tagCode}.png` });
-  }
-
-  archive.append(csvContent, { name: "manifest.csv" });
-  await archive.finalize();
 };
 
 /**
