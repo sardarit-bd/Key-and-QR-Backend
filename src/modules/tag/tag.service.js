@@ -485,7 +485,10 @@ const getTagLifecycleStats = async () => {
  * Returns canonical public scan URL: ${clientUrl}/t/${tagCode}
  */
 const getPublicTagUrl = (tagCode) => {
-  const base = (env.clientUrl || "https://myinspiretag-frontend.vercel.app").replace(/\/+$/, "");
+  let base = (env.clientUrl || "https://myinspiretag-frontend.vercel.app").replace(/\/+$/, "");
+  if (env.isProduction && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(base)) {
+    base = "https://myinspiretag-frontend.vercel.app";
+  }
   return `${base}/t/${tagCode}`;
 };
 
