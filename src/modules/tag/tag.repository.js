@@ -92,7 +92,8 @@ const getAllTags = async (query = {}) => {
       })
       .sort({ createdAt: -1 })
       .skip(skip)
-      .limit(parseInt(limit)),
+      .limit(parseInt(limit))
+      .lean(),
     Tag.countDocuments(filter),
   ]);
 
@@ -102,17 +103,18 @@ const getAllTags = async (query = {}) => {
   let tagAssignments = [];
   let userAssignments = [];
 
-  try {
-    const QuoteAssignment = mongoose.model("QuoteAssignment");
-    [tagAssignments, userAssignments] = await Promise.all([
-      QuoteAssignment.find({
-        tag: { $in: tagIds },
-        assignmentType: "tag",
-        isActive: true,
-      })
-        .populate("quote", "text category author image renderedImages editorData")
-        .sort({ priority: -1, createdAt: -1 })
-        .lean(),
+  if (tagIds.length > 0) {
+    try {
+      const QuoteAssignment = mongoose.model("QuoteAssignment");
+      [tagAssignments, userAssignments] = await Promise.all([
+        QuoteAssignment.find({
+          tag: { $in: tagIds },
+          assignmentType: "tag",
+          isActive: true,
+        })
+          .populate("quote", "text category author image renderedImages editorData")
+          .sort({ priority: -1, createdAt: -1 })
+          .lean(),
       ownerIds.length > 0
         ? QuoteAssignment.find({
             user: { $in: ownerIds },
@@ -124,8 +126,9 @@ const getAllTags = async (query = {}) => {
             .lean()
         : [],
     ]);
-  } catch (err) {
-    logger.warn("Failed to fetch quote assignments for tags:", err?.message || err);
+    } catch (err) {
+      logger.warn("Failed to fetch quote assignments for tags:", err?.message || err);
+    }
   }
 
   const tagAssignmentMap = new Map();
