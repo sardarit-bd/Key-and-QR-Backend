@@ -496,7 +496,13 @@ const getPublicTagUrl = (tagCode) => {
 const getAllBatches = async (query = {}) => {
   const { page = 1, limit = 10, includeArchived = "false" } = query;
   const skip = (Number(page) - 1) * Number(limit);
-  const filter = includeArchived === "true" ? {} : { isArchived: { $ne: true } };
+  const filter =
+    includeArchived === "true"
+      ? {}
+      : {
+          isArchived: { $ne: true },
+          $or: [{ createdQuantity: { $gt: 0 } }, { status: "processing" }],
+        };
 
   const [batches, total] = await Promise.all([
     TagBatch.find(filter)
