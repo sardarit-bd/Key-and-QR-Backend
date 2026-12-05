@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import httpStatus from "../../constants/httpStatus.js";
 import AppError from "../../utils/AppError.js";
 import orderRepository from "./order.repository.js";
@@ -593,6 +594,7 @@ const createOrder = async (userId, payload, isGuest = false) => {
     phone: payload.phone || payload.shippingAddress?.phone || null,
     address: payload.address || payload.shippingAddress?.address || null,
     city: payload.city || payload.shippingAddress?.city || null,
+    state: payload.state || payload.shippingAddress?.state || null,
     postalCode:
       payload.postalCode || payload.shippingAddress?.postalCode || null,
     country: payload.country || payload.shippingAddress?.country || null,
@@ -683,6 +685,8 @@ const createOrder = async (userId, payload, isGuest = false) => {
     giftSenderName: isGiftOrder ? (resolvedGiftSenderName || null) : null,
     shippingAddress,
     isGuestOrder: isGuest,
+    idempotencyKey: payload.idempotencyKey || null,
+    idempotencyPayloadHash: payload.idempotencyPayloadHash || null,
     // Legacy fields for backward compatibility
     product: items[0]?.product || null,
     quantity: items[0]?.quantity || 1,
@@ -693,52 +697,8 @@ const createOrder = async (userId, payload, isGuest = false) => {
   // ************* Create order *************
   const order = await orderRepository.createOrder(orderData);
 
-  // ************* Handle gift messages *************
-  if (orderData.purchaseType === "gift") {
-    let effectiveUserId = userId || orderData.user || null;
-    if (!effectiveUserId && (payload.email || orderData.shippingAddress?.email || orderData.guestCustomer?.email)) {
-      try {
-        const customerEmail = (payload.email || orderData.shippingAddress?.email || orderData.guestCustomer?.email)?.toLowerCase().trim();
-        if (customerEmail) {
-          const matchedUser = await User.findOne({ email: customerEmail, isDeleted: { $ne: true } }).select("_id");
-          if (matchedUser) {
-            effectiveUserId = matchedUser._id;
-          }
-        }
-      } catch (err) {
-        logger.warn("Failed to match customer email to user for gift quote:", err);
-      }
-    }
-
-    if (orderData.giftOption === "different" && Array.isArray(orderData.giftMessages) && orderData.giftMessages.length > 0) {
-      for (const gm of orderData.giftMessages) {
-        if (gm.message && gm.message.trim() !== "") {
-          await pendingQuoteRepository.createPendingQuote({
-            text: gm.message.trim(),
-            user: effectiveUserId || null,
-            order: order._id,
-            type: "gift",
-            author: gm.recipientName ? `For: ${gm.recipientName}` : (resolvedGiftSenderName || null),
-            recipientName: gm.recipientName || null,
-            tagIndex: gm.tagIndex || 1,
-            status: "pending",
-            category: "other",
-          });
-        }
-      }
-    } else if (orderData.giftMessage) {
-      await pendingQuoteRepository.createPendingQuote({
-        text: orderData.giftMessage,
-        user: effectiveUserId || null,
-        order: order._id,
-        type: "gift",
-        author: resolvedGiftSenderName || null,
-        status: "pending",
-        category: "other",
-      });
-    }
-  }
-
+  // Gift messages remain attached to the Order while unpaid and only enter
+  // the Admin PendingQuote workflow once Stripe payment is confirmed.
   return order;
 };
 
@@ -777,13 +737,99 @@ const createCheckout = async (userId, payload, isGuest = false) => {
         phone: payload.phone || order.shippingAddress?.phone,
         address: payload.address || order.shippingAddress?.address,
         city: payload.city || order.shippingAddress?.city,
+        state: payload.state || payload.shippingAddress?.state || order.shippingAddress?.state || null,
         postalCode: payload.postalCode || order.shippingAddress?.postalCode,
         country: payload.country || order.shippingAddress?.country,
       };
       await orderRepository.updateOrder(payload.orderId, { shippingAddress });
     }
   } else {
-    order = await createOrder(userId, payload, isGuest);
+    // Idempotency check: reuse existing pending order only if same idempotencyKey, customer, AND payload
+    let idempotencyFilter = null;
+    let payloadHash = null;
+    if (payload.idempotencyKey) {
+      const normalizedForHash = {
+        items: Array.isArray(payload.items) ? payload.items : undefined,
+        productId: payload.productId || undefined,
+        quantity: payload.quantity || undefined,
+        purchaseType: payload.purchaseType || "self",
+        giftOption: payload.giftOption || "same",
+        giftMessage: payload.giftMessage || null,
+        giftMessages: Array.isArray(payload.giftMessages) ? payload.giftMessages : undefined,
+        shippingAddress: {
+          fullName: payload.fullName || payload.shippingAddress?.fullName || null,
+          email: (payload.email || payload.shippingAddress?.email || "").toLowerCase().trim() || null,
+          phone: payload.phone || payload.shippingAddress?.phone || null,
+          address: payload.address || payload.shippingAddress?.address || null,
+          city: payload.city || payload.shippingAddress?.city || null,
+          state: payload.state || payload.shippingAddress?.state || null,
+          postalCode: payload.postalCode || payload.shippingAddress?.postalCode || null,
+          country: payload.country || payload.shippingAddress?.country || null,
+        },
+      };
+      payloadHash = crypto
+        .createHash("sha256")
+        .update(JSON.stringify(normalizedForHash))
+        .digest("hex");
+      payload = { ...payload, idempotencyPayloadHash: payloadHash };
+
+      idempotencyFilter = {
+        idempotencyKey: payload.idempotencyKey,
+        paymentStatus: PAYMENT_STATUS.PENDING,
+      };
+      if (!isGuest && userId) {
+        idempotencyFilter.user = userId;
+      } else {
+        const guestEmail = (payload.guestCustomer?.email || payload.email || "").toLowerCase().trim();
+        if (guestEmail) {
+          idempotencyFilter["guestCustomer.email"] = guestEmail;
+        }
+      }
+      const existingOrder = await Order.findOne(idempotencyFilter);
+      if (existingOrder) {
+        if (
+          existingOrder.idempotencyPayloadHash &&
+          existingOrder.idempotencyPayloadHash !== payloadHash
+        ) {
+          throw new AppError(
+            httpStatus.CONFLICT,
+            "Idempotency key already used with a different checkout payload."
+          );
+        }
+        return existingOrder;
+      }
+    }
+
+    try {
+      order = await createOrder(userId, payload, isGuest);
+    } catch (createErr) {
+      // Concurrency recovery: if a simultaneous request inserted the same idempotencyKey first
+      if (
+        createErr?.code === 11000 &&
+        idempotencyFilter &&
+        (createErr?.keyPattern?.idempotencyKey || String(createErr?.message || "").includes("idempotencyKey"))
+      ) {
+        const racedOrder = await Order.findOne(idempotencyFilter);
+        if (racedOrder) {
+          if (
+            racedOrder.idempotencyPayloadHash &&
+            payloadHash &&
+            racedOrder.idempotencyPayloadHash !== payloadHash
+          ) {
+            throw new AppError(
+              httpStatus.CONFLICT,
+              "Idempotency key already used with a different checkout payload."
+            );
+          }
+          return racedOrder;
+        }
+        throw new AppError(
+          httpStatus.CONFLICT,
+          "Duplicate checkout request detected. Please retry."
+        );
+      }
+      throw createErr;
+    }
   }
 
   // Session creation moved to Payment Service
@@ -873,10 +919,26 @@ const createManualOrder = async (payload) => {
 /**
  * Create Stripe Checkout Session
  */
-const createCheckoutSession = async (orderId) => {
+const createCheckoutSession = async (orderId, idempotencyKey = null) => {
   const order = await orderRepository.findById(orderId);
   if (!order) {
     throw new AppError(httpStatus.NOT_FOUND, "Order not found");
+  }
+
+  // Reuse an existing open Stripe Checkout Session if present to prevent duplicates
+  let previousSessionExpired = false;
+  if (order.stripeSessionId) {
+    try {
+      const existingSession = await stripe.checkout.sessions.retrieve(order.stripeSessionId);
+      if (existingSession && existingSession.status === "open" && existingSession.url) {
+        return existingSession;
+      }
+      // Session is expired or no longer open — must rotate Stripe idempotency key for new session
+      previousSessionExpired = true;
+    } catch (retrieveErr) {
+      logger.warn(`Could not retrieve existing Stripe session ${order.stripeSessionId}: ${retrieveErr.message}`);
+      previousSessionExpired = true;
+    }
   }
 
   // ✅ Build line items
@@ -911,19 +973,42 @@ const createCheckoutSession = async (orderId) => {
   const successUrl = PAYMENT_CONFIG.getSuccessUrl(orderId, guestAccessToken);
   const cancelUrl = PAYMENT_CONFIG.getCancelUrl();
 
+  // Determine & persist Stripe session idempotency key:
+  // - If recreating after an expired session, derive a deterministic replacement key from the expired stripeSessionId
+  //   so concurrent retries share the exact same key and cannot create multiple replacement sessions.
+  // - If retrying an initial creation before stripeSessionId was saved, reuse the persisted key.
+  let sessionIdempotencyKey = order.stripeSessionIdempotencyKey || null;
+  if (previousSessionExpired || !sessionIdempotencyKey) {
+    const nextKey = previousSessionExpired
+      ? `checkout_session_${orderId}_replace_${order.stripeSessionId}`
+      : (idempotencyKey
+          ? `checkout_session_${orderId}_${idempotencyKey}`
+          : `checkout_session_${orderId}_init`);
+
+    if (nextKey !== sessionIdempotencyKey) {
+      sessionIdempotencyKey = nextKey;
+      await orderRepository.updateOrder(orderId, {
+        stripeSessionIdempotencyKey: sessionIdempotencyKey,
+      });
+    }
+  }
+
   // ✅ Create Stripe session with config values
-  const session = await stripe.checkout.sessions.create({
-    payment_method_types: PAYMENT_CONFIG.getPaymentMethodTypes(),
-    mode: PAYMENT_CONFIG.stripe.mode,
-    customer_email: customerEmail,
-    line_items: lineItems,
-    success_url: successUrl,
-    cancel_url: cancelUrl,
-    metadata: metadata,
-    payment_intent_data: {
+  const session = await stripe.checkout.sessions.create(
+    {
+      payment_method_types: PAYMENT_CONFIG.getPaymentMethodTypes(),
+      mode: PAYMENT_CONFIG.stripe.mode,
+      customer_email: customerEmail,
+      line_items: lineItems,
+      success_url: successUrl,
+      cancel_url: cancelUrl,
       metadata: metadata,
+      payment_intent_data: {
+        metadata: metadata,
+      },
     },
-  });
+    { idempotencyKey: sessionIdempotencyKey }
+  );
 
   await orderRepository.updateOrder(orderId, { stripeSessionId: session.id });
 
@@ -1151,8 +1236,8 @@ const confirmPaymentAndAssignTag = async (
         session,
       );
 
-      // ✅ Ensure PendingQuote exists for gift orders with a gift message so admin can review and approve it
-      if (order.purchaseType === "gift" && order.giftMessage && typeof order.giftMessage === "string" && order.giftMessage.trim() !== "") {
+      // ✅ Ensure PendingQuote(s) exist for PAID gift orders so admin can review and approve them
+      if (order.purchaseType === "gift") {
         try {
           const existingPending = await PendingQuote.findOne({ order: orderId }).session(session);
           if (!existingPending) {
@@ -1164,21 +1249,42 @@ const confirmPaymentAndAssignTag = async (
             if (!senderName) {
               senderName = order.shippingAddress?.fullName || order.guestCustomer?.fullName || "A loved one";
             }
-            await PendingQuote.create(
-              [
-                {
-                  text: order.giftMessage.trim(),
+
+            if (order.giftOption === "different" && Array.isArray(order.giftMessages) && order.giftMessages.length > 0) {
+              const docsToCreate = order.giftMessages
+                .filter((gm) => gm.message && typeof gm.message === "string" && gm.message.trim() !== "")
+                .map((gm, idx) => ({
+                  text: gm.message.trim(),
                   user: order.user || null,
                   order: orderId,
                   type: "gift",
-                  author: senderName,
+                  author: gm.recipientName ? `For: ${gm.recipientName}` : senderName,
+                  recipientName: gm.recipientName || null,
+                  tagIndex: gm.tagIndex || idx + 1,
                   status: "pending",
                   category: "other",
-                },
-              ],
-              { session }
-            );
-            logger.info(`💌 Created pending gift quote for order ${orderId}`);
+                }));
+              if (docsToCreate.length > 0) {
+                await PendingQuote.create(docsToCreate, { session, ordered: true });
+                logger.info(`💌 Created ${docsToCreate.length} pending gift quote(s) for paid order ${orderId}`);
+              }
+            } else if (order.giftMessage && typeof order.giftMessage === "string" && order.giftMessage.trim() !== "") {
+              await PendingQuote.create(
+                [
+                  {
+                    text: order.giftMessage.trim(),
+                    user: order.user || null,
+                    order: orderId,
+                    type: "gift",
+                    author: senderName,
+                    status: "pending",
+                    category: "other",
+                  },
+                ],
+                { session, ordered: true }
+              );
+              logger.info(`💌 Created pending gift quote for paid order ${orderId}`);
+            }
           }
         } catch (pendingErr) {
           logger.warn(`Could not create pending quote during confirmPayment for order ${orderId}: ${pendingErr.message}`);
@@ -1674,6 +1780,10 @@ const updateOrder = async (id, payload, session = null, user = null) => {
     throw new AppError(404, "Order not found");
   }
 
+  if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) {
+    throw new AppError(400, "Cannot approve gift message for an unpaid order");
+  }
+
   // ✅ 1. CANCELLED/RETURNED ORDER BLOCK
   if (order.fulfillmentStatus === "cancelled") {
     throw new AppError(400, "Cannot update a cancelled order");
@@ -2103,6 +2213,10 @@ const cancelOrder = async (orderId, userId, reason, cancelledBy = "user") => {
     throw new AppError(404, "Order not found");
   }
 
+  if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) {
+    throw new AppError(400, "Cannot approve gift message for an unpaid order");
+  }
+
   const cancellableStatuses = ["pending", "assigned"];
   if (!cancellableStatuses.includes(order.fulfillmentStatus)) {
     throw new AppError(
@@ -2170,6 +2284,10 @@ const requestRefund = async (orderId, userId, reason) => {
     throw new AppError(404, "Order not found");
   }
 
+  if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) {
+    throw new AppError(400, "Cannot approve gift message for an unpaid order");
+  }
+
   if (!order.user || order.user.toString() !== userId.toString()) {
     throw new AppError(
       httpStatus.FORBIDDEN,
@@ -2211,6 +2329,10 @@ const processRefund = async (orderId, approve = true, rejectReason = null) => {
 
   if (!order) {
     throw new AppError(404, "Order not found");
+  }
+
+  if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) {
+    throw new AppError(400, "Cannot approve gift message for an unpaid order");
   }
 
   if (order.refundStatus !== "requested") {
@@ -2288,6 +2410,10 @@ const requestReturn = async (orderId, userId, reason) => {
     throw new AppError(404, "Order not found");
   }
 
+  if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) {
+    throw new AppError(400, "Cannot approve gift message for an unpaid order");
+  }
+
   if (!order.user || order.user.toString() !== userId.toString()) {
     throw new AppError(
       httpStatus.FORBIDDEN,
@@ -2350,6 +2476,10 @@ const processReturn = async (
     throw new AppError(404, "Order not found");
   }
 
+  if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) {
+    throw new AppError(400, "Cannot approve gift message for an unpaid order");
+  }
+
   if (order.returnStatus !== "requested") {
     throw new AppError(400, "No pending return request");
   }
@@ -2383,6 +2513,10 @@ const completeReturn = async (orderId) => {
 
   if (!order) {
     throw new AppError(404, "Order not found");
+  }
+
+  if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) {
+    throw new AppError(400, "Cannot approve gift message for an unpaid order");
   }
 
   if (!["approved", "shipped", "received"].includes(order.returnStatus)) {
@@ -2500,6 +2634,10 @@ const approveGiftMessage = async (orderId, adminNote = null) => {
 
   if (!order) {
     throw new AppError(404, "Order not found");
+  }
+
+  if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) {
+    throw new AppError(400, "Cannot approve gift message for an unpaid order");
   }
 
   const giftMsg =
@@ -2686,6 +2824,10 @@ const rejectGiftMessage = async (orderId, adminNote = null) => {
     throw new AppError(404, "Order not found");
   }
 
+  if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) {
+    throw new AppError(400, "Cannot approve gift message for an unpaid order");
+  }
+
   const giftMsg =
     order.giftMessage ||
     order.items?.find((i) => i.giftMessage)?.giftMessage;
@@ -2718,6 +2860,10 @@ const addTagToOrder = async (orderId, tagId) => {
 
   if (!order) {
     throw new AppError(404, "Order not found");
+  }
+
+  if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) {
+    throw new AppError(400, "Cannot approve gift message for an unpaid order");
   }
 
   ensureOrderTagsEditable(order);
@@ -2809,6 +2955,10 @@ const removeTagFromOrder = async (orderId, tagId, session = null) => {
 
   if (!order) {
     throw new AppError(404, "Order not found");
+  }
+
+  if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) {
+    throw new AppError(400, "Cannot approve gift message for an unpaid order");
   }
 
   ensureOrderTagsEditable(order);
@@ -2908,6 +3058,10 @@ const replaceOrderTag = async (orderId, oldTagId, newTagId) => {
 
   if (!order) {
     throw new AppError(404, "Order not found");
+  }
+
+  if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) {
+    throw new AppError(400, "Cannot approve gift message for an unpaid order");
   }
 
   ensureOrderTagsEditable(order);

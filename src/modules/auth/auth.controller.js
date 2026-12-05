@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import env from "../../config/env.js";
 import httpStatus from "../../constants/httpStatus.js";
 import catchAsync from "../../utils/catchAsync.js";
@@ -5,6 +6,7 @@ import sendResponse from "../../utils/sendResponse.js";
 import authService from "./auth.service.js";
 import passport from "../../config/passport.js";
 import AppError from "../../utils/AppError.js";
+import OAuthCode from "../../models/oauthCode.model.js";
 import { setAuthResponse, clearAuthCookies } from "../../utils/token.util.js";
 
 // Register new user
@@ -184,12 +186,19 @@ const googleCallback = catchAsync(async (req, res, next) => {
 
       const result = await authService.handleSocialLogin(profile, "google", metadata);
 
-      // Encode user data properly
-      const encodedUser = encodeURIComponent(JSON.stringify(result.user));
+      // SEC-01: Issue a short-lived, single-use exchange code instead of putting tokens in the URL
+      const rawCode = crypto.randomBytes(32).toString("hex");
+      const codeHash = crypto.createHash("sha256").update(rawCode).digest("hex");
 
-      const redirectUrl = `${env.clientUrl}/callback?success=true&accessToken=${result.accessToken}&refreshToken=${result.refreshToken}&user=${encodedUser}${redirectParam}`;
+      await OAuthCode.create({
+        codeHash,
+        accessToken: result.accessToken,
+        refreshToken: result.refreshToken,
+        user: result.user,
+        expiresAt: new Date(Date.now() + 60 * 1000), // 60 seconds TTL
+      });
 
-      console.log("Redirecting to:", redirectUrl.substring(0, 200) + "...");
+      const redirectUrl = `${env.clientUrl}/callback?code=${rawCode}${redirectParam}`;
 
       return res.redirect(redirectUrl);
     } catch (error) {
@@ -227,6 +236,38 @@ const uploadAvatar = catchAsync(async (req, res) => {
   });
 });
 
+// Exchange one-time social OAuth code for tokens (SEC-01)
+const exchangeSocialCode = catchAsync(async (req, res) => {
+  const rawCode = typeof req.body?.code === "string" ? req.body.code.trim() : "";
+
+  if (!rawCode) {
+    throw new AppError(httpStatus.BAD_REQUEST, "Authorization code is required");
+  }
+
+  const codeHash = crypto.createHash("sha256").update(rawCode).digest("hex");
+
+  // Atomically consume the one-time code if still valid
+  const record = await OAuthCode.findOneAndDelete({
+    codeHash,
+    expiresAt: { $gt: new Date() },
+  });
+
+  if (!record) {
+    throw new AppError(httpStatus.UNAUTHORIZED, "Invalid or expired authorization code");
+  }
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Social login successful",
+    data: {
+      user: record.user,
+      accessToken: record.accessToken,
+      refreshToken: record.refreshToken,
+    },
+  });
+});
+
 // Social login success
 const socialLoginSuccess = catchAsync(async (req, res) => {
   sendResponse(res, {
@@ -249,6 +290,7 @@ export default {
   changePassword,
   googleLogin,
   googleCallback,
+  exchangeSocialCode,
   socialLoginSuccess,
   updateProfile,
   uploadAvatar,

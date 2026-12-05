@@ -49,7 +49,9 @@ const getAllQuotes = async ({
   }
 
   // Personal gift filter
-  if (isPersonalGift !== undefined) {
+  if (isPersonalGift === false) {
+    filter.isPersonalGift = { $ne: true };
+  } else if (isPersonalGift !== undefined) {
     filter.isPersonalGift = isPersonalGift;
   }
 

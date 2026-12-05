@@ -271,22 +271,8 @@ const publicUnlock = async (tagCode, user = null, tzOrReq = null) => {
         );
     }
 
-    // First-scan activation for unowned tags (state flag only, no scan records)
-    if (!tag.isActivated) {
-        const activated = await tagRepository.activateTagIfNotActivated(tag.tagCode);
-        if (activated) {
-            tag = activated;
-        } else {
-            tag = await tagRepository.findByTagCode(tagCode.trim());
-            if (!tag || !tag.isActivated) {
-                throw new AppError(
-                    httpStatus.BAD_REQUEST,
-                    "This QR code has not been activated yet",
-                    "TAG_NOT_ACTIVATED"
-                );
-            }
-        }
-    }
+    // Read-only preview: do NOT mutate tag.isActivated on GET requests.
+    // Activation happens on explicit POST /scan/reveal/:tagCode or POST /tags/activate/:tagCode.
 
     // Resolve minimal safe gift claim metadata
     let giftInfo = null;
@@ -420,17 +406,6 @@ const publicUnlock = async (tagCode, user = null, tzOrReq = null) => {
                     latestRevealedQuote = recentReceived[0].quote;
                     latestSource = recentReceived[0].source || "scan";
                     usedToday = 1;
-
-                    // Bridge to ScanHistory so all subsequent guest scans see it immediately
-                    try {
-                        await scanRepository.createPublicScan({
-                            tag: tag._id,
-                            quote: latestRevealedQuote._id,
-                            category: latestRevealedQuote.category || "inspire",
-                            scanDateKey: todayKey,
-                            sourceType: latestSource,
-                        });
-                    } catch (bridgeErr) {}
                 }
             } catch (err) {}
         }

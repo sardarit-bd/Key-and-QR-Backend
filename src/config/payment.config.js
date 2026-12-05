@@ -6,12 +6,15 @@ import env from "./env.js";
  */
 const PAYMENT_CONFIG = {
   currency: "usd",
+  sessionExpirySeconds: 3600, // 1 hour (Stripe minimum is 30 minutes)
 
   stripe: {
     mode: "payment",
   },
 
   getCurrency: () => PAYMENT_CONFIG.currency,
+
+  getSessionExpiry: () => PAYMENT_CONFIG.sessionExpirySeconds,
 
   getPaymentMethodTypes: () => ["card"],
 

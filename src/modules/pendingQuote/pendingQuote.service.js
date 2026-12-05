@@ -211,6 +211,15 @@ const approveQuote = async (id, adminNote = null) => {
     let order = null;
     if (pendingQuote.order) {
       order = await orderRepository.findById(pendingQuote.order);
+      if (!order) {
+        throw new AppError(httpStatus.NOT_FOUND, "Associated gift order not found");
+      }
+      if (order.paymentStatus !== "paid") {
+        throw new AppError(
+          httpStatus.BAD_REQUEST,
+          "Cannot approve gift message for an unpaid order"
+        );
+      }
     }
     const orderId = order?._id || pendingQuote.order || null;
 

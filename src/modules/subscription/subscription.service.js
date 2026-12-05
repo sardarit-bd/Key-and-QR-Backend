@@ -289,6 +289,15 @@ const activateFromCheckoutSession = async (session) => {
     logger.warn(`Could not retrieve full checkout session (${session.id}): ${err.message}. Using event payload.`);
   }
 
+  // SEC-02: Verify payment confirmation before activating subscription
+  const paymentStatus = fullSession.payment_status || session.payment_status;
+  if (paymentStatus !== "paid" && paymentStatus !== "no_payment_required") {
+    logger.warn(
+      `Skipping subscription activation for checkout session ${session.id}: payment_status is "${paymentStatus}"`
+    );
+    return null;
+  }
+
   let stripeSubscription = fullSession.subscription;
   const customerId =
     (typeof fullSession.customer === "object" ? fullSession.customer?.id : fullSession.customer) ||
@@ -356,9 +365,25 @@ const activateFromCheckoutSession = async (session) => {
     if (matchedTag) tagId = matchedTag._id.toString();
   }
 
-  const rawStripeStatus = stripeSubscription?.status || "active";
+  const rawStripeStatus = stripeSubscription?.status || null;
+  if (!rawStripeStatus) {
+    logger.warn(
+      `Unable to confirm Stripe subscription status for paid checkout session ${session.id}; failing webhook for retry`
+    );
+    throw new AppError(
+      503,
+      "Unable to verify Stripe subscription status; retry required"
+    );
+  }
+
   const mappedStatus = mapStripeStatusToLocal(rawStripeStatus);
-  const resolvedStatus = ["active", "trialing", "past_due"].includes(mappedStatus) ? mappedStatus : "active";
+  if (!["active", "trialing"].includes(mappedStatus)) {
+    logger.warn(
+      `Skipping subscription activation for checkout session ${session.id}: Stripe subscription status is "${rawStripeStatus}" (mapped: "${mappedStatus}")`
+    );
+    return null;
+  }
+  const resolvedStatus = mappedStatus;
   const stripeSubId = typeof stripeSubscription === "object" ? stripeSubscription?.id : (stripeSubscription || null);
 
   const currentPeriodStart = stripeSubscription?.items?.data?.[0]?.current_period_start

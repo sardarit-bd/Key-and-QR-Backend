@@ -11,16 +11,30 @@ const createCheckout = catchAsync(async (req, res) => {
     const userId = req.user?.userId || req.user?._id || null;
     const isGuest = !userId;
 
+    const rawIdempotencyKey =
+        req.headers["x-idempotency-key"] || req.body?.idempotencyKey || null;
+    const idempotencyKey =
+        typeof rawIdempotencyKey === "string" && rawIdempotencyKey.trim()
+            ? rawIdempotencyKey.trim().slice(0, 128)
+            : null;
+
+    const payload = idempotencyKey
+        ? { ...req.body, idempotencyKey }
+        : req.body;
+
     // All validation moved to middleware
     // Service handles both guest and authenticated flows
     const order = await orderService.createCheckout(
         userId,
-        req.body,
+        payload,
         isGuest
     );
 
     //  Create the actual Stripe Checkout Session for this order
-    const session = await orderService.createCheckoutSession(order._id);
+    const session = await orderService.createCheckoutSession(
+        order._id,
+        idempotencyKey
+    );
 
     sendResponse(res, {
         statusCode: httpStatus.OK,

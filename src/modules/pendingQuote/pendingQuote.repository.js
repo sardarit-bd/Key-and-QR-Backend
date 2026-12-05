@@ -1,4 +1,5 @@
 import PendingQuote from "../../models/pendingQuote.model.js";
+import Order from "../order/order.model.js";
 
 
 const createPendingQuote = (payload) => {
@@ -9,6 +10,18 @@ const getPendingQuotes = async (page = 1, limit = 10, search = "", status = "") 
   const skip = (page - 1) * limit;
 
   const filter = {};
+
+  // Exclude gift quotes whose associated order has not been paid
+  const unpaidGiftOrders = await Order.find({
+    purchaseType: "gift",
+    paymentStatus: { $ne: "paid" },
+  })
+    .select("_id")
+    .lean();
+
+  if (unpaidGiftOrders.length > 0) {
+    filter.order = { $nin: unpaidGiftOrders.map((o) => o._id) };
+  }
 
   if (status && status !== "all") {
     filter.status = status;
