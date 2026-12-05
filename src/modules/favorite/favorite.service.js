@@ -1,13 +1,210 @@
+import mongoose from "mongoose";
 import httpStatus from "../../constants/httpStatus.js";
 import AppError from "../../utils/AppError.js";
+import logger from "../../utils/logger.js";
 import favoriteRepository from "./favorite.repository.js";
 import productRepository from "../product/product.repository.js";
 import quoteRepository from "../quote/quote.repository.js";
 import activityService from "../activity/activity.service.js";
 import subscriptionService from "../subscription/subscription.service.js";
+import FavoriteQuota from "./favoriteQuota.model.js";
 
-// Free user favorites cap
-const FREE_FAVORITES_CAP = 50;
+// Free user product favorites cap (quotes are unlimited for all registered users)
+const FREE_PRODUCT_FAVORITES_CAP = 50;
+
+/**
+ * Run a product-favorite mutation inside a MongoDB transaction when connected to a replica set,
+ * guaranteeing ACID consistency between `favorites` and `favoritequotas` (eliminates first-time
+ * init races and partial-write counter drift). Falls back cleanly when no replica-set DB is
+ * connected (e.g., standalone dev or unit tests).
+ */
+const runWithOptionalTransaction = async (work) => {
+    if (mongoose.connection?.readyState !== 1) {
+        return work(null);
+    }
+
+    let session = null;
+    try {
+        session = await mongoose.startSession();
+    } catch {
+        return work(null);
+    }
+
+    try {
+        let result;
+        await session.withTransaction(async () => {
+            result = await work(session);
+        });
+        return result;
+    } catch (err) {
+        // Standalone MongoDB without replica set throws code 20 (IllegalOperation)
+        if (
+            err?.code === 20 ||
+            String(err?.message || "").includes("Transaction numbers are only allowed on a replica set")
+        ) {
+            return work(null);
+        }
+        throw err;
+    } finally {
+        await session.endSession();
+    }
+};
+
+/**
+ * Helper: Check whether the user currently has an active subscriber subscription
+ */
+const hasActiveUserSubscription = async (userId) => {
+    const subscriptions = await subscriptionService.getMySubscriptions(userId);
+    return subscriptions.some(
+        (s) => s.subscriptionType === "subscriber" && ["active", "trialing", "past_due"].includes(s.status)
+    );
+};
+
+/**
+ * Ensure the user's atomic FavoriteQuota document exists.
+ * Inside a transaction, a concurrent first-time initializer triggers WriteConflict/11000
+ * which causes session.withTransaction() to retry against the committed quota document.
+ */
+const ensureProductQuotaDoc = async (userId, session = null) => {
+    const existsQuery = FavoriteQuota.exists({ user: userId });
+    if (session && typeof existsQuery?.session === "function") {
+        existsQuery.session(session);
+    }
+    const exists = await existsQuery;
+    if (exists) return;
+
+    const actualProductCount = await favoriteRepository.getFavoriteCountByType(
+        userId,
+        "product",
+        session
+    );
+
+    try {
+        if (session) {
+            await FavoriteQuota.create(
+                [{ user: userId, activeProductCount: actualProductCount }],
+                { session, ordered: true }
+            );
+        } else {
+            await FavoriteQuota.create({
+                user: userId,
+                activeProductCount: actualProductCount,
+            });
+        }
+    } catch (err) {
+        // Outside a transaction, ignore duplicate key if a concurrent initializer won;
+        // inside a transaction, rethrow so MongoDB aborts & retries cleanly on the committed doc.
+        if (!session && err?.code === 11000) {
+            return;
+        }
+        throw err;
+    }
+};
+
+/**
+ * Atomically reserve `delta` product favorite slots for a Free user.
+ * Uses MongoDB single-document conditional findOneAndUpdate so concurrent requests are strictly serialized.
+ */
+const reserveFreeProductSlots = async (userId, delta, session = null) => {
+    if (delta <= 0) return;
+    if (delta > FREE_PRODUCT_FAVORITES_CAP) {
+        throw new AppError(
+            httpStatus.FORBIDDEN,
+            `Free users can save up to ${FREE_PRODUCT_FAVORITES_CAP} product favorites. Upgrade to Premium for unlimited favorites.`
+        );
+    }
+
+    await ensureProductQuotaDoc(userId, session);
+
+    const reserved = await FavoriteQuota.findOneAndUpdate(
+        {
+            user: userId,
+            activeProductCount: { $lte: FREE_PRODUCT_FAVORITES_CAP - delta },
+        },
+        {
+            $inc: { activeProductCount: delta },
+        },
+        session ? { new: true, session } : { new: true }
+    );
+
+    if (!reserved) {
+        throw new AppError(
+            httpStatus.FORBIDDEN,
+            `Free users can save up to ${FREE_PRODUCT_FAVORITES_CAP} product favorites. Upgrade to Premium for unlimited favorites.`
+        );
+    }
+};
+
+/**
+ * Release previously reserved product favorite slots on insert failure / rollback (non-tx path).
+ * Never silently swallows DB write errors: logs structured consistency alert and attempts one reconciliation.
+ */
+const releaseProductSlots = async (userId, delta) => {
+    if (delta <= 0) return;
+    try {
+        await FavoriteQuota.updateOne(
+            { user: userId, activeProductCount: { $gte: delta } },
+            { $inc: { activeProductCount: -delta } }
+        );
+    } catch (err) {
+        logger.error("FavoriteQuota consistency error: failed to release reserved product slots", {
+            userId: userId?.toString?.() || userId,
+            delta,
+            error: err.message,
+        });
+        // Single bounded reconciliation attempt against live active product count
+        try {
+            const actualCount = await favoriteRepository.getFavoriteCountByType(userId, "product");
+            await FavoriteQuota.updateOne(
+                { user: userId },
+                { $set: { activeProductCount: actualCount } }
+            );
+        } catch (reconcileErr) {
+            logger.error("FavoriteQuota reconciliation failed after release error", {
+                userId: userId?.toString?.() || userId,
+                error: reconcileErr.message,
+            });
+            throw reconcileErr;
+        }
+    }
+};
+
+/**
+ * Keep FavoriteQuota in sync when a Plus subscriber adds products or any user removes a product favorite.
+ * Ensures quota doc exists first so concurrent first-time add + remove never drops a decrement.
+ */
+const adjustProductQuota = async (userId, delta, session = null) => {
+    if (!delta) return;
+
+    await ensureProductQuotaDoc(userId, session);
+
+    const filter = delta > 0
+        ? { user: userId }
+        : { user: userId, activeProductCount: { $gte: Math.abs(delta) } };
+
+    try {
+        await FavoriteQuota.updateOne(
+            filter,
+            { $inc: { activeProductCount: delta } },
+            session ? { session } : undefined
+        );
+    } catch (err) {
+        logger.error("FavoriteQuota consistency error: failed to adjust product quota", {
+            userId: userId?.toString?.() || userId,
+            delta,
+            error: err.message,
+        });
+        if (session) {
+            throw err;
+        }
+        // Single bounded reconciliation against live active product count when outside a transaction
+        const actualCount = await favoriteRepository.getFavoriteCountByType(userId, "product");
+        await FavoriteQuota.updateOne(
+            { user: userId },
+            { $set: { activeProductCount: actualCount } }
+        );
+    }
+};
 
 /**
  * Add a favorite (Product or Quote)
@@ -50,33 +247,7 @@ const addFavorite = async (userId, { productId, quoteId }) => {
         );
     }
 
-    // Subscription check
-    const subscriptions = await subscriptionService.getMySubscriptions(userId);
-    const hasActiveSubscription = subscriptions.some(
-        (s) => s.subscriptionType === "subscriber" && ["active", "trialing", "past_due"].includes(s.status)
-    );
-
-    // Quote favorites require Premium (subscriber-only save, P0.5)
-    if (quoteId && !hasActiveSubscription) {
-        throw new AppError(
-            httpStatus.FORBIDDEN,
-            "Premium subscription required to save quotes. Upgrade to Premium for unlimited saves.",
-            "UPGRADE_REQUIRED"
-        );
-    }
-
-    // Free-user cap (products only — quote saves are blocked above for free users)
-    if (!hasActiveSubscription) {
-        const currentCount = await favoriteRepository.getFavoriteCountByType(userId);
-        if (currentCount >= FREE_FAVORITES_CAP) {
-            throw new AppError(
-                httpStatus.FORBIDDEN,
-                `Free users can save up to ${FREE_FAVORITES_CAP} favorites. Upgrade to Premium for unlimited favorites.`
-            );
-        }
-    }
-
-    // Validate existence
+    // Validate existence BEFORE reserving quota slots
     let itemName = '';
     if (productId) {
         const product = await productRepository.getProductById(productId);
@@ -94,13 +265,56 @@ const addFavorite = async (userId, { productId, quoteId }) => {
         itemName = quote.text.substring(0, 50);
     }
 
-    // Create favorite
-    const favorite = await favoriteRepository.createFavorite({
-        user: userId,
-        product: productId || null,
-        quote: quoteId || null,
-        type: productId ? 'product' : 'quote',
-    });
+    // Atomic product favorites cap for Free users (quotes & gift dedications are unlimited)
+    let favorite;
+    if (productId) {
+        const hasActiveSubscription = await hasActiveUserSubscription(userId);
+        favorite = await runWithOptionalTransaction(async (session) => {
+            let reservedFreeSlot = false;
+            if (!hasActiveSubscription) {
+                await reserveFreeProductSlots(userId, 1, session);
+                reservedFreeSlot = true;
+            } else {
+                await adjustProductQuota(userId, 1, session);
+            }
+
+            try {
+                return await favoriteRepository.createFavorite(
+                    {
+                        user: userId,
+                        product: productId,
+                        quote: null,
+                        type: "product",
+                    },
+                    session
+                );
+            } catch (createErr) {
+                // In non-tx fallback, release reserved/adjusted slot while preserving the original error
+                if (!session) {
+                    try {
+                        if (reservedFreeSlot) {
+                            await releaseProductSlots(userId, 1);
+                        } else {
+                            await adjustProductQuota(userId, -1, null);
+                        }
+                    } catch (rollbackErr) {
+                        logger.error("FavoriteQuota rollback error after createFavorite failure", {
+                            userId: userId?.toString?.() || userId,
+                            error: rollbackErr.message,
+                        });
+                    }
+                }
+                throw createErr;
+            }
+        });
+    } else {
+        favorite = await favoriteRepository.createFavorite({
+            user: userId,
+            product: null,
+            quote: quoteId,
+            type: "quote",
+        });
+    }
 
     // Populate for response
     const populatedFavorite = await favoriteRepository.getFavoriteById(
@@ -167,8 +381,18 @@ const removeFavorite = async (favoriteId, userId) => {
         return null;
     }
 
-    // Delete
-    const deleted = await favoriteRepository.deleteFavorite(favoriteId, userId);
+    // Delete (wrap product deletion + quota decrement in transaction when available)
+    const isProductFavorite = Boolean(favorite.type === 'product' || favorite.product);
+    const deleted = isProductFavorite
+        ? await runWithOptionalTransaction(async (session) => {
+              // Ensure quota doc exists before deletion so concurrent first-time add + remove never drifts
+              await ensureProductQuotaDoc(userId, session);
+              const removed = await favoriteRepository.deleteFavorite(favoriteId, userId, session);
+              if (!removed) return null;
+              await adjustProductQuota(userId, -1, session);
+              return removed;
+          })
+        : await favoriteRepository.deleteFavorite(favoriteId, userId);
 
     if (!deleted) {
         return null;
@@ -223,12 +447,26 @@ const removeFavoriteByReference = async (userId, productId = null, quoteId = nul
         return null;
     }
 
-    // Delete
-    const deleted = await favoriteRepository.deleteFavoriteByReference(
-        userId,
-        productId,
-        quoteId
-    );
+    // Delete (wrap product deletion + quota decrement in transaction when available)
+    const isProductFavorite = Boolean(productId || favorite.type === 'product' || favorite.product);
+    const deleted = isProductFavorite
+        ? await runWithOptionalTransaction(async (session) => {
+              await ensureProductQuotaDoc(userId, session);
+              const removed = await favoriteRepository.deleteFavoriteByReference(
+                  userId,
+                  productId,
+                  quoteId,
+                  session
+              );
+              if (!removed) return null;
+              await adjustProductQuota(userId, -1, session);
+              return removed;
+          })
+        : await favoriteRepository.deleteFavoriteByReference(
+              userId,
+              productId,
+              quoteId
+          );
 
     if (!deleted) {
         return null;
@@ -301,10 +539,20 @@ const batchAddFavorites = async (userId, items) => {
         );
     }
 
-    // Validate each item
+    // Validate each item & deduplicate products within the incoming batch
     const validatedItems = [];
+    const seenBatchProductIds = new Set();
     for (const item of items) {
-        if (item.productId) {
+        if (item.productId && item.quoteId) {
+            throw new AppError(
+                httpStatus.BAD_REQUEST,
+                "Cannot favorite both product and quote at the same time"
+            );
+        } else if (item.productId) {
+            const pidStr = item.productId.toString();
+            if (seenBatchProductIds.has(pidStr)) {
+                continue;
+            }
             const product = await productRepository.getProductById(item.productId);
             if (!product) {
                 throw new AppError(
@@ -312,6 +560,7 @@ const batchAddFavorites = async (userId, items) => {
                     `Product ${item.productId} not found`
                 );
             }
+            seenBatchProductIds.add(pidStr);
             validatedItems.push({
                 productId: item.productId,
                 quoteId: null,
@@ -336,8 +585,88 @@ const batchAddFavorites = async (userId, items) => {
         }
     }
 
-    // Create favorites
-    return favoriteRepository.batchCreateFavorites(userId, validatedItems);
+    // If batch has no products (quotes only), insert directly without touching product quota
+    if (seenBatchProductIds.size === 0) {
+        return favoriteRepository.batchCreateFavorites(userId, validatedItems);
+    }
+
+    const hasActiveSubscription = await hasActiveUserSubscription(userId);
+
+    return runWithOptionalTransaction(async (session) => {
+        // Single $in query to exclude already-favorited products (prevents duplicate-key batch failure)
+        const existingProductIds = await favoriteRepository.findExistingProductFavoriteIds(
+            userId,
+            Array.from(seenBatchProductIds),
+            session
+        );
+
+        const itemsToInsert = validatedItems.filter(
+            (item) => !item.productId || !existingProductIds.has(item.productId.toString())
+        );
+
+        const newProductsCount = itemsToInsert.filter((item) => Boolean(item.productId)).length;
+
+        if (itemsToInsert.length === 0) {
+            return [];
+        }
+
+        let reservedBatchSlots = 0;
+        if (newProductsCount > 0 && !hasActiveSubscription) {
+            await reserveFreeProductSlots(userId, newProductsCount, session);
+            reservedBatchSlots = newProductsCount;
+        }
+
+        try {
+            const created = await favoriteRepository.batchCreateFavorites(
+                userId,
+                itemsToInsert,
+                session
+            );
+            const insertedProductsCount = Array.isArray(created)
+                ? created.filter((doc) => doc?.type === "product" || doc?.product).length
+                : 0;
+
+            if (reservedBatchSlots > 0 && insertedProductsCount < reservedBatchSlots) {
+                if (session) {
+                    await adjustProductQuota(userId, -(reservedBatchSlots - insertedProductsCount), session);
+                } else {
+                    await releaseProductSlots(userId, reservedBatchSlots - insertedProductsCount);
+                }
+            }
+
+            if (hasActiveSubscription && insertedProductsCount > 0) {
+                await adjustProductQuota(userId, insertedProductsCount, session);
+            }
+
+            return created;
+        } catch (batchErr) {
+            // Outside a transaction, reconcile quota against actual insertedDocs for BOTH Free and Plus users,
+            // then rethrow the original error. Inside a transaction, abort automatically rolls back all writes.
+            if (!session) {
+                const insertedDocs = Array.isArray(batchErr?.insertedDocs) ? batchErr.insertedDocs : [];
+                const insertedProductsCount = insertedDocs.filter(
+                    (doc) => doc?.type === "product" || doc?.product
+                ).length;
+
+                try {
+                    if (reservedBatchSlots > 0) {
+                        const unusedSlots = Math.max(0, reservedBatchSlots - insertedProductsCount);
+                        if (unusedSlots > 0) {
+                            await releaseProductSlots(userId, unusedSlots);
+                        }
+                    } else if (hasActiveSubscription && insertedProductsCount > 0) {
+                        await adjustProductQuota(userId, insertedProductsCount, null);
+                    }
+                } catch (reconcileErr) {
+                    logger.error("FavoriteQuota consistency error during batch failure recovery", {
+                        userId: userId?.toString?.() || userId,
+                        error: reconcileErr.message,
+                    });
+                }
+            }
+            throw batchErr;
+        }
+    });
 };
 
 /**
