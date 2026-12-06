@@ -3,6 +3,7 @@ import { connectCloudinary } from "./config/cloudinary.js";
 import connectDB from "./config/database.js";
 import env from "./config/env.js";
 import { startMediaCleanupJob } from "./jobs/mediaCleanup.job.js";
+import { startPaymentReconciliationJob } from "./jobs/paymentReconciliation.job.js";
 import createAdmin from "./seeders/createAdmin.js";
 import seedCategories from "./seeders/seedCategories.js";
 import seedProductCategories from "./seeders/seedProductCategories.js";
@@ -15,6 +16,7 @@ const startServer = async () => {
     await connectCloudinary();
 
     startMediaCleanupJob();
+    startPaymentReconciliationJob();
 
     // create admin automatically
 

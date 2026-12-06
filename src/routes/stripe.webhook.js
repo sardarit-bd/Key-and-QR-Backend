@@ -102,7 +102,10 @@ router.post(
 
       // ✅ PROCESS WEBHOOK
       try {
-        if (eventType === "checkout.session.completed") {
+        if (
+          eventType === "checkout.session.completed" ||
+          eventType === "checkout.session.async_payment_succeeded"
+        ) {
           const session = event.data.object;
 
           if (session.mode === "payment") {
@@ -110,6 +113,12 @@ router.post(
             let paymentIntentId = typeof session.payment_intent === "object"
               ? session.payment_intent?.id
               : session.payment_intent;
+            let stripeCustomerEmail =
+              session.customer_details?.email || session.customer_email || null;
+            let amountTotalCents =
+              typeof session.amount_total === "number" ? session.amount_total : undefined;
+            let currency = session.currency || undefined;
+            let paymentStatus = session.payment_status;
 
             // Fallback: if orderId is missing in metadata, lookup order by stripeSessionId
             if (!orderId && session.id) {
@@ -119,31 +128,94 @@ router.post(
               }
             }
 
-            // Fallback: if payment_intent is not expanded, retrieve from Stripe
-            if (session.id && !paymentIntentId) {
+            // Fallback: if payment_intent or customer email is not expanded, retrieve from Stripe
+            if (session.id && (!paymentIntentId || !stripeCustomerEmail)) {
               try {
                 const fullSession = await stripe.checkout.sessions.retrieve(session.id);
-                paymentIntentId = typeof fullSession.payment_intent === "object"
-                  ? fullSession.payment_intent?.id
-                  : fullSession.payment_intent;
+                if (!paymentIntentId) {
+                  paymentIntentId = typeof fullSession.payment_intent === "object"
+                    ? fullSession.payment_intent?.id
+                    : fullSession.payment_intent;
+                }
+                if (!stripeCustomerEmail) {
+                  stripeCustomerEmail =
+                    fullSession.customer_details?.email || fullSession.customer_email || null;
+                }
+                if (amountTotalCents === undefined && typeof fullSession.amount_total === "number") {
+                  amountTotalCents = fullSession.amount_total;
+                }
+                if (!currency && fullSession.currency) {
+                  currency = fullSession.currency;
+                }
+                if (!paymentStatus && fullSession.payment_status) {
+                  paymentStatus = fullSession.payment_status;
+                }
               } catch (sessionErr) {
-                logger.warn(`Could not retrieve payment_intent from Stripe session ${session.id}: ${sessionErr.message}`);
+                logger.warn(`Could not retrieve details from Stripe session ${session.id}: ${sessionErr.message}`);
               }
             }
 
-            if (orderId && paymentIntentId) {
-              // ✅ Use transaction for payment confirmation and tag assignment
+            if (orderId && paymentStatus === "paid" && paymentIntentId) {
+              // ✅ Use transaction for amount/currency verification, payment confirmation, email sync, and tag assignment
               await orderService.confirmPaymentAndAssignTag(
                 orderId,
                 paymentIntentId,
+                stripeCustomerEmail,
+                {
+                  amountTotalCents,
+                  currency,
+                  sessionId: session.id,
+                  source: "webhook",
+                  eventType,
+                  eventId,
+                }
               );
+            } else if (orderId && paymentStatus === "unpaid") {
+              // Async payment method submitted — keep in processing state until async_payment_succeeded/failed
+              await orderService.recordPaymentStatusTransition(orderId, "processing", {
+                source: eventType,
+                eventId,
+                stripeSessionId: session.id,
+                stripePaymentIntentId: paymentIntentId,
+                note: "Checkout completed with asynchronous payment pending confirmation",
+              });
             } else if (!orderId) {
-              logger.warn(`⚠️ checkout.session.completed missing metadata.orderId (Session: ${session.id})`);
+              logger.warn(`⚠️ ${eventType} missing metadata.orderId (Session: ${session.id})`);
             } else if (!paymentIntentId) {
-              logger.warn(`⚠️ checkout.session.completed missing paymentIntentId (Session: ${session.id}, Order: ${orderId})`);
+              logger.warn(`⚠️ ${eventType} missing paymentIntentId (Session: ${session.id}, Order: ${orderId})`);
             }
           } else if (session.mode === "subscription") {
             await handleSubscriptionWebhook(event);
+          }
+        } else if (eventType === "checkout.session.expired") {
+          const session = event.data.object;
+          let orderId = session.metadata?.orderId;
+          if (!orderId && session.id) {
+            const matchedOrder = await Order.findOne({ stripeSessionId: session.id });
+            if (matchedOrder) orderId = matchedOrder._id.toString();
+          }
+          if (orderId) {
+            await orderService.recordPaymentStatusTransition(orderId, "cancelled", {
+              source: eventType,
+              eventId,
+              stripeSessionId: session.id,
+              note: "Stripe Checkout Session expired",
+            });
+          }
+        } else if (eventType === "checkout.session.async_payment_failed") {
+          const session = event.data.object;
+          let orderId = session.metadata?.orderId;
+          if (!orderId && session.id) {
+            const matchedOrder = await Order.findOne({ stripeSessionId: session.id });
+            if (matchedOrder) orderId = matchedOrder._id.toString();
+          }
+          if (orderId) {
+            await orderService.recordPaymentStatusTransition(orderId, "failed", {
+              source: eventType,
+              eventId,
+              stripeSessionId: session.id,
+              note: "Asynchronous Stripe payment failed",
+            });
           }
         } else if (eventType === "payment_intent.succeeded") {
           const paymentIntent = event.data.object;
@@ -151,12 +223,10 @@ router.post(
           const paymentIntentId = paymentIntent.id;
 
           if (!orderId && paymentIntentId) {
-            // Find order by stripePaymentIntentId
             const matchedOrder = await Order.findOne({ stripePaymentIntentId: paymentIntentId });
             if (matchedOrder) {
               orderId = matchedOrder._id.toString();
             } else {
-              // Check if a checkout session exists for this payment intent
               try {
                 const sessions = await stripe.checkout.sessions.list({ payment_intent: paymentIntentId, limit: 1 });
                 if (sessions?.data?.length > 0) {
@@ -174,13 +244,71 @@ router.post(
           }
 
           if (orderId && paymentIntentId) {
-            logger.info(`💳 Processing payment_intent.succeeded fallback for order ${orderId}`);
+            logger.info(`💳 Processing payment_intent.succeeded for order ${orderId}`);
             await orderService.confirmPaymentAndAssignTag(
               orderId,
               paymentIntentId,
+              paymentIntent.receipt_email || null,
+              {
+                amountTotalCents:
+                  typeof paymentIntent.amount_received === "number" && paymentIntent.amount_received > 0
+                    ? paymentIntent.amount_received
+                    : paymentIntent.amount,
+                currency: paymentIntent.currency || undefined,
+                source: "webhook",
+                eventType,
+                eventId,
+              }
             );
           } else {
             logger.info(`ℹ️ payment_intent.succeeded received without metadata.orderId (${paymentIntentId})`);
+          }
+        } else if (eventType === "payment_intent.processing") {
+          const paymentIntent = event.data.object;
+          let orderId = paymentIntent.metadata?.orderId;
+          if (!orderId && paymentIntent.id) {
+            const matchedOrder = await Order.findOne({ stripePaymentIntentId: paymentIntent.id });
+            if (matchedOrder) orderId = matchedOrder._id.toString();
+          }
+          if (orderId) {
+            await orderService.recordPaymentStatusTransition(orderId, "processing", {
+              source: eventType,
+              eventId,
+              stripePaymentIntentId: paymentIntent.id,
+              note: "Stripe PaymentIntent is processing",
+            });
+          }
+        } else if (eventType === "payment_intent.payment_failed") {
+          const paymentIntent = event.data.object;
+          let orderId = paymentIntent.metadata?.orderId;
+          if (!orderId && paymentIntent.id) {
+            const matchedOrder = await Order.findOne({ stripePaymentIntentId: paymentIntent.id });
+            if (matchedOrder) orderId = matchedOrder._id.toString();
+          }
+          if (orderId) {
+            await orderService.recordPaymentStatusTransition(orderId, "failed", {
+              source: eventType,
+              eventId,
+              stripePaymentIntentId: paymentIntent.id,
+              note: paymentIntent.last_payment_error?.message || "Stripe payment failed",
+            });
+          }
+        } else if (eventType === "charge.refunded") {
+          const charge = event.data.object;
+          const paymentIntentId = typeof charge.payment_intent === "object"
+            ? charge.payment_intent?.id
+            : charge.payment_intent;
+          if (paymentIntentId) {
+            const matchedOrder = await Order.findOne({ stripePaymentIntentId: paymentIntentId });
+            if (matchedOrder) {
+              const targetRefundStatus = charge.refunded ? "refunded" : "partial_refunded";
+              await orderService.recordPaymentStatusTransition(matchedOrder._id, targetRefundStatus, {
+                source: eventType,
+                eventId,
+                stripePaymentIntentId: paymentIntentId,
+                note: `Stripe charge refunded (${targetRefundStatus})`,
+              });
+            }
           }
         } else if (
           eventType === "customer.subscription.created" ||

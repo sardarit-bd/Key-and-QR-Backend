@@ -36,6 +36,26 @@ const getUsedQuoteIdsByUser = (tagId, userId, dateKey) => {
   }).distinct("quote");
 };
 
+/**
+ * Return distinct quote IDs revealed for a specific User + Tag combination
+ * on or after `sinceDate` (used for the 6-month no-repeat rule).
+ * Preserves full history permanently; quotes older than `sinceDate` are
+ * automatically excluded from this list and become eligible again.
+ */
+const getRecentlyRevealedQuoteIds = async (tagId, userId, sinceDate) => {
+  const filter = {
+    tag: tagId,
+    user: userId || null,
+    quote: { $ne: null },
+    $or: [
+      { revealedAt: { $gt: sinceDate } },
+      { createdAt: { $gt: sinceDate } },
+    ],
+  };
+
+  return ScanHistory.find(filter).distinct("quote");
+};
+
 const getLastScan = async (tagId) => {
   return ScanHistory.findOne({ tag: tagId })
     .sort({ createdAt: -1 })
@@ -132,7 +152,7 @@ const getUserScanHistory = async ({
     ScanHistory.find(filter)
       .populate("tag", "tagCode")
       .populate("quote", "text category author description image theme editorData renderedImages")
-      .sort({ createdAt: sortDir })
+      .sort({ revealedAt: sortDir, createdAt: sortDir })
       .skip(skip)
       .limit(limit),
     ScanHistory.countDocuments(filter),
@@ -237,10 +257,11 @@ const createPublicScan = async ({
   category,
   scanDateKey,
   sourceType,
+  revealedAt = new Date(),
 }) => {
   return ScanHistory.findOneAndUpdate(
     { tag, scanDateKey, user: null },
-    { $set: { quote, category, sourceType } },
+    { $set: { quote, category, sourceType, revealedAt } },
     { upsert: true, new: true }
   );
 };
@@ -270,6 +291,7 @@ export default {
   countTodayScansByUser,
   getUsedQuoteIds,
   getUsedQuoteIdsByUser,
+  getRecentlyRevealedQuoteIds,
   getLastScan,
   getTodayScan,
   getTodayScanByUser,

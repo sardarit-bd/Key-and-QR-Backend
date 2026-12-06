@@ -70,6 +70,30 @@ const userSchema = new mongoose.Schema(
       default: false,
     },
 
+    emailVerificationOtpHash: {
+      type: String,
+      default: null,
+      select: false,
+    },
+
+    emailVerificationOtpExpires: {
+      type: Date,
+      default: null,
+      select: false,
+    },
+
+    emailVerificationOtpAttempts: {
+      type: Number,
+      default: 0,
+      select: false,
+    },
+
+    emailVerificationLastSentAt: {
+      type: Date,
+      default: null,
+      select: false,
+    },
+
     isSuspended: {
       type: Boolean,
       default: false,

@@ -50,12 +50,25 @@ const env = {
   adminEmail: getEnv("ADMIN_EMAIL"),
   adminPassword: getEnv("ADMIN_PASSWORD"),
 
-  // Email
-  emailHost: getEnv("EMAIL_HOST"),
-  emailPort: Number(getEnv("EMAIL_PORT", "587")),
-  emailUser: getEnv("EMAIL_USER"),
-  emailPass: getEnv("EMAIL_PASS"),
-  emailFrom: getEnv("EMAIL_FROM"),
+  // Email (supports both EMAIL_* and SMTP_* environment conventions)
+  emailHost: getEnv("EMAIL_HOST") || getEnv("SMTP_HOST"),
+  emailPort: (() => {
+    const rawPort = getEnv("EMAIL_PORT") || getEnv("SMTP_PORT") || "587";
+    const parsed = Number(String(rawPort).replace(/[^\d]/g, ""));
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 587;
+  })(),
+  emailSecure: (() => {
+    const rawSecure = getEnv("EMAIL_SECURE") ?? getEnv("SMTP_SECURE");
+    if (rawSecure !== null && rawSecure !== undefined) {
+      return String(rawSecure).trim().toLowerCase() === "true";
+    }
+    const rawPort = getEnv("EMAIL_PORT") || getEnv("SMTP_PORT") || "587";
+    const parsed = Number(String(rawPort).replace(/[^\d]/g, ""));
+    return parsed === 465;
+  })(),
+  emailUser: getEnv("EMAIL_USER") || getEnv("SMTP_USER"),
+  emailPass: getEnv("EMAIL_PASS") || getEnv("SMTP_PASS"),
+  emailFrom: getEnv("EMAIL_FROM") || getEnv("SMTP_FROM_EMAIL"),
 
   // Cloudinary
   cloudinaryCloudName: getEnv("CLOUDINARY_CLOUD_NAME"),

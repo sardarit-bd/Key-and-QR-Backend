@@ -15,6 +15,7 @@ import heroRoutes from "../modules/hero/hero.route.js";
 import quoteAssignmentRoutes from "../modules/quoteAssignment/quoteAssignment.routes.js";
 import receivedQuoteRoutes from "../modules/received-quote/receivedQuote.routes.js";
 import uploadRoutes from "../modules/upload/upload.route.js";
+import musicRoutes from "../modules/music/music.routes.js";
 import dashboardRoutes from "../modules/dashboard/dashboard.routes.js";
 import paymentRoutes from "../modules/payment/payment.routes.js";
 
@@ -37,6 +38,7 @@ router.use("/content", heroRoutes);
 router.use("/quote-assignments", quoteAssignmentRoutes);
 router.use("/received-quotes", receivedQuoteRoutes);
 router.use("/upload", uploadRoutes);
+router.use("/music", musicRoutes);
 router.use("/dashboard", dashboardRoutes);
 router.use("/payment", paymentRoutes);
 

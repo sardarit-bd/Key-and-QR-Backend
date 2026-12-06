@@ -102,6 +102,13 @@ const quoteSchema = new mongoose.Schema(
       default: null,
     },
 
+    musicAssetIds: {
+      type: [mongoose.Schema.Types.ObjectId],
+      ref: "MusicAsset",
+      default: [],
+      index: true,
+    },
+
     renderedImages: {
       desktop: {
         type: renderedImageSchema,

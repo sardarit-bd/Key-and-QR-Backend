@@ -39,6 +39,11 @@ const approveRejectValidation = Joi.object({
   adminNote: Joi.string().trim().max(500).allow("").optional(),
 });
 
+const assignGiftTagValidation = Joi.object({
+  tagId: Joi.string().trim().optional(),
+  tagCode: Joi.string().trim().optional(),
+}).or("tagId", "tagCode");
+
 // User route - submit quote
 router.post(
   "/submit",
@@ -84,6 +89,14 @@ router.patch(
   roleMiddleware(roles.ADMIN, roles.MODERATOR),
   validateRequest(approveRejectValidation),
   pendingQuoteController.rejectQuote
+);
+
+router.post(
+  "/:id/assign-tag",
+  auth(),
+  roleMiddleware(roles.ADMIN, roles.MODERATOR),
+  validateRequest(assignGiftTagValidation),
+  pendingQuoteController.assignGiftToTag
 );
 
 router.delete(

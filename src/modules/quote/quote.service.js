@@ -1,7 +1,163 @@
+import mongoose from "mongoose";
 import httpStatus from "../../constants/httpStatus.js";
 import AppError from "../../utils/AppError.js";
 import quoteRepository from "./quote.repository.js";
+import Quote from "./quote.model.js";
+import MusicAsset from "../music/music.model.js";
 import cloudinary from "../../config/cloudinary.js";
+import logger from "../../utils/logger.js";
+
+/**
+ * Extract unique, validated MusicAsset ObjectId strings from Desktop, Mobile,
+ * and root audio structures inside Quote.editorData.
+ * Legacy audio elements without musicAssetId remain untouched and valid.
+ */
+const extractMusicAssetIdsFromEditorData = (editorData) => {
+  if (!editorData || typeof editorData !== "object") {
+    return [];
+  }
+
+  const rawIds = [];
+
+  const collectFromElements = (elements) => {
+    if (!Array.isArray(elements)) return;
+    for (const el of elements) {
+      if (
+        el?.type === "audio" &&
+        el?.audioData?.musicAssetId !== undefined &&
+        el?.audioData?.musicAssetId !== null &&
+        el?.audioData?.musicAssetId !== ""
+      ) {
+        rawIds.push(el.audioData.musicAssetId);
+      }
+    }
+  };
+
+  collectFromElements(editorData.desktop?.elements);
+  collectFromElements(editorData.mobile?.elements);
+  collectFromElements(editorData.elements);
+
+  for (const audioObj of [editorData.desktop?.audio, editorData.mobile?.audio, editorData.audio]) {
+    if (
+      audioObj &&
+      typeof audioObj === "object" &&
+      audioObj.musicAssetId !== undefined &&
+      audioObj.musicAssetId !== null &&
+      audioObj.musicAssetId !== ""
+    ) {
+      rawIds.push(audioObj.musicAssetId);
+    }
+  }
+
+  const uniqueIds = new Set();
+  for (const rawId of rawIds) {
+    const strId = String(rawId).trim();
+    if (!mongoose.Types.ObjectId.isValid(strId)) {
+      throw new AppError(
+        httpStatus.BAD_REQUEST,
+        `Invalid musicAssetId reference: "${strId}"`
+      );
+    }
+    uniqueIds.add(strId);
+  }
+
+  return Array.from(uniqueIds);
+};
+
+/**
+ * Validate all extracted MusicAsset IDs exist in MongoDB, prevent newly assigning
+ * archived assets (while preserving archived assets already referenced by an existing Quote),
+ * and backfill missing audioData.source from MusicAsset.url while preserving all existing fields.
+ */
+const validateAndResolveMusicAssets = async (editorData, existingMusicAssetIds = []) => {
+  const uniqueIdStrings = extractMusicAssetIdsFromEditorData(editorData);
+  if (uniqueIdStrings.length === 0) {
+    return [];
+  }
+
+  const foundAssets = await MusicAsset.find({ _id: { $in: uniqueIdStrings } })
+    .select("_id url title status")
+    .lean();
+
+  if (foundAssets.length !== uniqueIdStrings.length) {
+    const foundSet = new Set(foundAssets.map((a) => a._id.toString()));
+    const missing = uniqueIdStrings.filter((id) => !foundSet.has(id));
+    throw new AppError(
+      httpStatus.BAD_REQUEST,
+      `Referenced music asset(s) not found: ${missing.join(", ")}`
+    );
+  }
+
+  const existingSet = new Set(
+    (existingMusicAssetIds || []).filter(Boolean).map((id) => id.toString())
+  );
+
+  for (const asset of foundAssets) {
+    if (asset.status === "archived" && !existingSet.has(asset._id.toString())) {
+      throw new AppError(
+        httpStatus.BAD_REQUEST,
+        `Archived music asset "${asset.title}" cannot be assigned to new quotes`
+      );
+    }
+  }
+
+  const assetMap = new Map(foundAssets.map((a) => [a._id.toString(), a]));
+
+  // Preserve all existing audioData fields; only populate source/title if missing
+  const enrichElements = (elements) => {
+    if (!Array.isArray(elements)) return;
+    for (const el of elements) {
+      if (el?.type === "audio" && el?.audioData?.musicAssetId) {
+        const asset = assetMap.get(String(el.audioData.musicAssetId).trim());
+        if (asset) {
+          if (!el.audioData.source) el.audioData.source = asset.url;
+          if (!el.audioData.title && asset.title) el.audioData.title = asset.title;
+        }
+      }
+    }
+  };
+
+  enrichElements(editorData.desktop?.elements);
+  enrichElements(editorData.mobile?.elements);
+  enrichElements(editorData.elements);
+
+  return uniqueIdStrings.map((id) => new mongoose.Types.ObjectId(id));
+};
+
+/**
+ * Authoritatively recalculate MusicAsset.usageCount from distinct Quote documents
+ * referencing each asset via Quote.musicAssetIds.
+ *
+ * Immune to repeated saves, duplicate Desktop/Mobile references, and concurrent
+ * $inc(+1)/$inc(-1) drift.
+ */
+const reconcileMusicAssetUsageCounts = async (assetIds = []) => {
+  const uniqueIds = Array.from(
+    new Set(
+      (assetIds || [])
+        .filter(Boolean)
+        .map((id) => id.toString())
+        .filter((id) => mongoose.Types.ObjectId.isValid(id))
+    )
+  );
+
+  if (uniqueIds.length === 0) return;
+
+  await Promise.all(
+    uniqueIds.map(async (idStr) => {
+      try {
+        const objectId = new mongoose.Types.ObjectId(idStr);
+        const actualCount = await Quote.countDocuments({ musicAssetIds: objectId });
+        await MusicAsset.updateOne(
+          { _id: objectId },
+          { $set: { usageCount: actualCount } }
+        );
+      } catch (err) {
+        logger.warn(`[MusicUsageSync] Failed to reconcile usageCount for ${idStr}: ${err.message}`);
+      }
+    })
+  );
+};
 
 /**
  * Upload image to cloudinary
@@ -33,16 +189,26 @@ const uploadImageToCloudinary = async (file) => {
 const createQuote = async (payload, imageFile) => {
   let image = null;
 
+  // Validate referenced MusicAssets BEFORE uploading image or writing Quote
+  const musicAssetIds = await validateAndResolveMusicAssets(payload.editorData);
+
   if (imageFile) {
     image = await uploadImageToCloudinary(imageFile);
   }
 
   const data = {
     ...payload,
+    musicAssetIds,
     image,
   };
 
-  return quoteRepository.createQuote(data);
+  const created = await quoteRepository.createQuote(data);
+
+  if (musicAssetIds.length > 0) {
+    await reconcileMusicAssetUsageCounts(musicAssetIds);
+  }
+
+  return created;
 };
 
 /**
@@ -186,6 +352,20 @@ const updateQuote = async (id, payload, imageFile) => {
     console.log("✅ Image removed from quote");
   }
 
+  const previousMusicAssetIds = Array.isArray(existingQuote.musicAssetIds)
+    ? existingQuote.musicAssetIds.map((mId) => mId.toString())
+    : [];
+
+  // Validate referenced MusicAssets if editorData is included in update payload
+  const hasEditorDataUpdate = Object.prototype.hasOwnProperty.call(payload, "editorData");
+  let nextMusicAssetIds = null;
+  if (hasEditorDataUpdate) {
+    nextMusicAssetIds = await validateAndResolveMusicAssets(
+      payload.editorData,
+      previousMusicAssetIds
+    );
+  }
+
   // Clean up payload - allow empty strings for text and author, remove undefined
   const cleanedPayload = {};
   for (const [key, value] of Object.entries(payload)) {
@@ -197,6 +377,11 @@ const updateQuote = async (id, payload, imageFile) => {
     }
   }
 
+  if (hasEditorDataUpdate) {
+    cleanedPayload.editorData = payload.editorData;
+    cleanedPayload.musicAssetIds = nextMusicAssetIds;
+  }
+
   const updatedData = {
     ...cleanedPayload,
     image,
@@ -204,6 +389,17 @@ const updateQuote = async (id, payload, imageFile) => {
 
   const result = await quoteRepository.updateQuote(id, updatedData);
   console.log("✅ Quote updated successfully:", result._id);
+
+  // Authoritatively reconcile usageCount for all previously & newly referenced MusicAssets
+  if (hasEditorDataUpdate) {
+    const affectedIds = [
+      ...previousMusicAssetIds,
+      ...(nextMusicAssetIds || []).map((mId) => mId.toString()),
+    ];
+    if (affectedIds.length > 0) {
+      await reconcileMusicAssetUsageCounts(affectedIds);
+    }
+  }
 
   // Clean up superseded rendered Cloudinary images after successful DB update
   if (payload.renderedImages) {
@@ -266,7 +462,17 @@ const deleteQuote = async (id) => {
     }
   }
 
-  return quoteRepository.deleteQuote(id);
+  const affectedMusicIds = Array.isArray(quote.musicAssetIds)
+    ? quote.musicAssetIds.map((mId) => mId.toString())
+    : [];
+
+  const deleted = await quoteRepository.deleteQuote(id);
+
+  if (affectedMusicIds.length > 0) {
+    await reconcileMusicAssetUsageCounts(affectedMusicIds);
+  }
+
+  return deleted;
 };
 
 /**
@@ -313,4 +519,6 @@ export default {
   toggleQuoteActive,
   toggleQuoteHero,
   getRandomQuote,
+  extractMusicAssetIdsFromEditorData,
+  reconcileMusicAssetUsageCounts,
 };

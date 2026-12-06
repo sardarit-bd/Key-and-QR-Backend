@@ -12,6 +12,12 @@ import mongoose from "mongoose";
 import pendingQuoteRepository from "../pendingQuote/pendingQuote.repository.js";
 import PAYMENT_CONFIG from "../../config/payment.config.js";
 import PAYMENT_STATUS from "../../config/paymentStatus.js";
+import sendEmail from "../../utils/sendEmail.js";
+import {
+  orderConfirmationTemplate,
+  adminNewOrderAlertTemplate,
+  shippingConfirmationTemplate,
+} from "../../templates/emailTemplates.js";
 import logger from "../../utils/logger.js";
 import { generateGuestAccessToken } from "../../utils/jwt.js";
 import User from "../../models/user.model.js";
@@ -858,13 +864,21 @@ const createManualOrder = async (payload) => {
   const subtotal = unitPrice * quantity;
   const grandTotal = subtotal;
 
+  const isGiftOrder = payload.purchaseType === "gift" || Boolean(payload.giftMessage && payload.giftMessage.trim());
+  const normalizedGiftMessage = isGiftOrder && typeof payload.giftMessage === "string" && payload.giftMessage.trim() !== ""
+    ? payload.giftMessage.trim()
+    : null;
+  const normalizedGiftSender = isGiftOrder && typeof payload.giftSenderName === "string" && payload.giftSenderName.trim() !== ""
+    ? payload.giftSenderName.trim()
+    : null;
+
   const items = [{
     product: product._id,
     quantity,
     unitPrice,
     subtotal,
-    purchaseType: "self",
-    giftMessage: null,
+    purchaseType: isGiftOrder ? "gift" : "self",
+    giftMessage: normalizedGiftMessage,
     assignedTags: [],
   }];
 
@@ -876,7 +890,7 @@ const createManualOrder = async (payload) => {
     city: payload.city,
     state: payload.state || "",
     postalCode: payload.postalCode,
-    country: payload.country,
+    country: payload.country || "US",
   };
 
   const guestCustomer = {
@@ -884,6 +898,11 @@ const createManualOrder = async (payload) => {
     email: payload.email,
     phone: payload.phone || null,
   };
+
+  const allowedSources = ["website", "etsy", "tiktok", "other", "manual"];
+  const normalizedSource = allowedSources.includes((payload.orderSource || "").toLowerCase())
+    ? payload.orderSource.toLowerCase()
+    : "manual";
 
   const orderData = {
     user: null,
@@ -893,14 +912,15 @@ const createManualOrder = async (payload) => {
     shippingCost: 0,
     discount: 0,
     grandTotal,
-    purchaseType: "self",
-    giftMessage: null,
-    giftMessageStatus: "none",
-    giftStatus: "none",
+    purchaseType: isGiftOrder ? "gift" : "self",
+    giftMessage: normalizedGiftMessage,
+    giftSenderName: normalizedGiftSender,
+    giftMessageStatus: isGiftOrder && normalizedGiftMessage ? "pending" : "none",
+    giftStatus: isGiftOrder ? "pending_claim" : "none",
     shippingAddress,
     isGuestOrder: true,
-    orderSource: payload.orderSource || "manual",
-    paymentStatus: "paid", // manual order is pre-paid
+    orderSource: normalizedSource,
+    paymentStatus: "paid", // manual/Etsy/TikTok order is pre-paid
     isStockDeducted: true,
     stockDeductedAt: new Date(),
     fulfillmentStatus: "pending",
@@ -913,6 +933,23 @@ const createManualOrder = async (payload) => {
   };
 
   const order = await orderRepository.createOrder(orderData);
+
+  // For paid manual/Etsy/TikTok gift orders, create PendingQuote so it enters Paid-Only Admin Gift Approval
+  if (isGiftOrder && normalizedGiftMessage) {
+    try {
+      await PendingQuote.create({
+        text: normalizedGiftMessage,
+        category: "other",
+        author: normalizedGiftSender || payload.fullName || null,
+        type: "gift",
+        order: order._id,
+        status: "pending",
+      });
+    } catch (pqErr) {
+      logger.error("Failed to create PendingQuote for manual/Etsy/TikTok gift order:", pqErr);
+    }
+  }
+
   return order;
 };
 
@@ -959,9 +996,13 @@ const createCheckoutSession = async (orderId, idempotencyKey = null) => {
     metadata.isGuestOrder = "true";
   }
 
-  const customerEmail = order.isGuestOrder
-    ? order.guestCustomer?.email
-    : order.user?.email;
+  const rawEmail = order.isGuestOrder
+    ? (order.guestCustomer?.email || order.shippingAddress?.email || null)
+    : (order.user?.email || order.shippingAddress?.email || null);
+  const customerEmail =
+    typeof rawEmail === "string" && rawEmail.trim().length > 0
+      ? rawEmail.trim()
+      : undefined;
 
   // ✅ Generate guest access token for guest orders
   let guestAccessToken = null;
@@ -994,19 +1035,24 @@ const createCheckoutSession = async (orderId, idempotencyKey = null) => {
   }
 
   // ✅ Create Stripe session with config values
-  const session = await stripe.checkout.sessions.create(
-    {
-      payment_method_types: PAYMENT_CONFIG.getPaymentMethodTypes(),
-      mode: PAYMENT_CONFIG.stripe.mode,
-      customer_email: customerEmail,
-      line_items: lineItems,
-      success_url: successUrl,
-      cancel_url: cancelUrl,
+  // Prefill customer_email only when already known; otherwise Stripe Hosted Checkout collects it directly
+  const sessionParams = {
+    payment_method_types: PAYMENT_CONFIG.getPaymentMethodTypes(),
+    mode: PAYMENT_CONFIG.stripe.mode,
+    line_items: lineItems,
+    success_url: successUrl,
+    cancel_url: cancelUrl,
+    metadata: metadata,
+    payment_intent_data: {
       metadata: metadata,
-      payment_intent_data: {
-        metadata: metadata,
-      },
     },
+  };
+  if (customerEmail) {
+    sessionParams.customer_email = customerEmail;
+  }
+
+  const session = await stripe.checkout.sessions.create(
+    sessionParams,
     { idempotencyKey: sessionIdempotencyKey }
   );
 
@@ -1016,16 +1062,107 @@ const createCheckoutSession = async (orderId, idempotencyKey = null) => {
 };
 
 /**
+ * Validated payment status transitions.
+ * Rule: A paid order can NEVER be downgraded to pending/processing/failed/cancelled.
+ */
+const PROTECTED_PAID_STATUSES = [
+  PAYMENT_STATUS.SUCCEEDED,
+  PAYMENT_STATUS.REFUNDED,
+  PAYMENT_STATUS.PARTIAL_REFUNDED,
+];
+
+const canTransitionPaymentStatus = (fromStatus, toStatus) => {
+  if (!toStatus || fromStatus === toStatus) return false;
+  if (fromStatus === PAYMENT_STATUS.SUCCEEDED) {
+    return (
+      toStatus === PAYMENT_STATUS.REFUNDED ||
+      toStatus === PAYMENT_STATUS.PARTIAL_REFUNDED
+    );
+  }
+  if (
+    fromStatus === PAYMENT_STATUS.REFUNDED ||
+    fromStatus === PAYMENT_STATUS.PARTIAL_REFUNDED
+  ) {
+    return toStatus === PAYMENT_STATUS.REFUNDED;
+  }
+  return true;
+};
+
+/**
+ * Safely transition an Order's paymentStatus with atomic guard against
+ * downgrading paid/refunded orders due to out-of-order or duplicate webhooks.
+ */
+const recordPaymentStatusTransition = async (
+  orderId,
+  targetStatus,
+  {
+    source = "system",
+    eventId = null,
+    stripeSessionId = null,
+    stripePaymentIntentId = null,
+    note = null,
+  } = {}
+) => {
+  const order = await Order.findById(orderId);
+  if (!order) return null;
+
+  if (!canTransitionPaymentStatus(order.paymentStatus, targetStatus)) {
+    return order;
+  }
+
+  const filter = { _id: orderId };
+  // Never downgrade paid or refunded orders when transitioning to non-refund states
+  if (
+    targetStatus !== PAYMENT_STATUS.REFUNDED &&
+    targetStatus !== PAYMENT_STATUS.PARTIAL_REFUNDED
+  ) {
+    filter.paymentStatus = { $nin: PROTECTED_PAID_STATUSES };
+  }
+
+  const setPayload = { paymentStatus: targetStatus };
+  if (stripeSessionId && !order.stripeSessionId) {
+    setPayload.stripeSessionId = stripeSessionId;
+  }
+  if (stripePaymentIntentId && !order.stripePaymentIntentId) {
+    setPayload.stripePaymentIntentId = stripePaymentIntentId;
+  }
+
+  const auditEntry = {
+    fromStatus: order.paymentStatus,
+    toStatus: targetStatus,
+    source,
+    eventId,
+    stripeSessionId: stripeSessionId || order.stripeSessionId || null,
+    stripePaymentIntentId: stripePaymentIntentId || order.stripePaymentIntentId || null,
+    note,
+    at: new Date(),
+  };
+
+  const updated = await Order.findOneAndUpdate(
+    filter,
+    {
+      $set: setPayload,
+      $push: { paymentAuditLog: auditEntry },
+    },
+    { new: true }
+  );
+
+  return updated || order;
+};
+
+/**
  * Confirm Payment & Assign Tags
  *
- * Called by the Stripe webhook handler AFTER webhook-level idempotency.
- * Assumes the event has already been claimed by the webhook route.
+ * Called by the Stripe webhook handler AFTER webhook-level idempotency,
+ * or by authoritative Stripe reconciliation.
  * Uses MongoDB withTransaction for full atomicity:
- *   - Tag assignment and order update commit together or roll back together.
+ *   - Amount/currency verification, tag assignment, and order update commit together.
  */
 const confirmPaymentAndAssignTag = async (
   orderId,
   paymentIntentId,
+  stripeCustomerEmail = null,
+  verification = null,
 ) => {
   const session = await mongoose.startSession();
 
@@ -1035,6 +1172,69 @@ const confirmPaymentAndAssignTag = async (
       const order = await Order.findById(orderId).session(session);
       if (!order) {
         throw new AppError(httpStatus.NOT_FOUND, "Order not found");
+      }
+
+      // ✅ 1.5 FINANCIAL CONSISTENCY CHECK: Verify Stripe amount & currency against stored Order
+      if (verification && typeof verification === "object") {
+        const expectedAmountCents = Math.round(Number(order.grandTotal || 0) * 100);
+        const expectedCurrency = (PAYMENT_CONFIG.getCurrency?.() || "usd").toLowerCase();
+
+        if (
+          typeof verification.amountTotalCents === "number" &&
+          expectedAmountCents > 0 &&
+          verification.amountTotalCents !== expectedAmountCents
+        ) {
+          await Order.updateOne(
+            { _id: orderId },
+            {
+              $push: {
+                paymentAuditLog: {
+                  fromStatus: order.paymentStatus,
+                  toStatus: order.paymentStatus,
+                  source: verification.source || "verification",
+                  eventId: verification.eventId || null,
+                  stripePaymentIntentId: paymentIntentId || null,
+                  note: `Amount mismatch: expected ${expectedAmountCents} cents, Stripe reported ${verification.amountTotalCents} cents`,
+                  at: new Date(),
+                },
+              },
+            },
+            { session }
+          );
+          throw new AppError(
+            httpStatus.BAD_REQUEST,
+            "Stripe payment amount does not match order total",
+            "PAYMENT_AMOUNT_MISMATCH"
+          );
+        }
+
+        if (
+          verification.currency &&
+          verification.currency.toString().toLowerCase() !== expectedCurrency
+        ) {
+          await Order.updateOne(
+            { _id: orderId },
+            {
+              $push: {
+                paymentAuditLog: {
+                  fromStatus: order.paymentStatus,
+                  toStatus: order.paymentStatus,
+                  source: verification.source || "verification",
+                  eventId: verification.eventId || null,
+                  stripePaymentIntentId: paymentIntentId || null,
+                  note: `Currency mismatch: expected ${expectedCurrency}, Stripe reported ${verification.currency}`,
+                  at: new Date(),
+                },
+              },
+            },
+            { session }
+          );
+          throw new AppError(
+            httpStatus.BAD_REQUEST,
+            "Stripe payment currency does not match order currency",
+            "PAYMENT_CURRENCY_MISMATCH"
+          );
+        }
       }
 
       // ✅ 2. ALREADY PAID — idempotent
@@ -1220,6 +1420,20 @@ const confirmPaymentAndAssignTag = async (
         updateData.giftStatus = order.giftStatus === "claimed" ? "claimed" : "pending_claim";
       }
 
+      // Persist email collected by Stripe Hosted Checkout onto the Order for confirmation & gift communication
+      const normalizedStripeEmail =
+        typeof stripeCustomerEmail === "string" && stripeCustomerEmail.trim().length > 0
+          ? stripeCustomerEmail.trim().toLowerCase()
+          : null;
+      if (normalizedStripeEmail) {
+        if (!order.shippingAddress?.email) {
+          updateData["shippingAddress.email"] = normalizedStripeEmail;
+        }
+        if (order.isGuestOrder && !order.guestCustomer?.email) {
+          updateData["guestCustomer.email"] = normalizedStripeEmail;
+        }
+      }
+
       if (assignedTags.length > 0) {
         updateData.assignedTag = assignedTags[0];
         updateData.assignedTags = assignedTags.map((tagId) => ({
@@ -1228,6 +1442,32 @@ const confirmPaymentAndAssignTag = async (
           assignedBy: "auto",
         }));
       }
+
+      const rawSource = verification?.source || "stripe_confirmation";
+      const auditSource =
+        rawSource === "customer_status_check" ||
+        rawSource === "scheduled_reconciliation" ||
+        rawSource === "webhook"
+          ? rawSource
+          : rawSource.startsWith("checkout.session.") || rawSource.startsWith("payment_intent.")
+            ? "webhook"
+            : rawSource;
+      const auditNote = verification?.eventType
+        ? `Payment confirmed via Stripe (${auditSource}: ${verification.eventType})`
+        : `Payment confirmed via Stripe (${auditSource})`;
+
+      updateData.$push = {
+        paymentAuditLog: {
+          fromStatus: order.paymentStatus,
+          toStatus: PAYMENT_STATUS.SUCCEEDED,
+          source: auditSource,
+          eventId: verification?.eventId || null,
+          stripeSessionId: verification?.sessionId || order.stripeSessionId || null,
+          stripePaymentIntentId: paymentIntentId || null,
+          note: auditNote,
+          at: new Date(),
+        },
+      };
 
       // ✅ 8. UPDATE ORDER (inside transaction — same session)
       const updatedOrder = await orderRepository.updateOrder(
@@ -1292,11 +1532,73 @@ const confirmPaymentAndAssignTag = async (
       }
 
       logger.info(
-        `✅ Order ${orderId} confirmed as PAID with ${assignedTags.length}/${requiredQty} tags assigned (fulfillmentStatus: ${updateData.fulfillmentStatus})`,
+        `✅ Order ${orderId} confirmed as PAID (source: ${auditSource}) with ${assignedTags.length}/${requiredQty} tags assigned (fulfillmentStatus: ${updateData.fulfillmentStatus})`,
       );
 
       return updatedOrder;
     });
+
+    // ✅ Dispatch idempotent post-payment transactional emails (non-blocking)
+    try {
+      const confirmedOrder = result || (await Order.findById(orderId).populate("user", "email name").lean());
+      if (confirmedOrder && confirmedOrder.paymentStatus === PAYMENT_STATUS.SUCCEEDED) {
+        let customerEmail =
+          stripeCustomerEmail ||
+          confirmedOrder.shippingAddress?.email ||
+          confirmedOrder.guestCustomer?.email ||
+          confirmedOrder.user?.email ||
+          null;
+        if (!customerEmail && confirmedOrder.user) {
+          const buyerDoc = await User.findById(confirmedOrder.user).select("email").lean();
+          customerEmail = buyerDoc?.email || null;
+        }
+
+        // 1. Order Confirmation email to customer (idempotent)
+        if (customerEmail) {
+          const claimedCustomerEmail = await Order.findOneAndUpdate(
+            { _id: orderId, "emailsSent.orderConfirmation": { $ne: true } },
+            { $set: { "emailsSent.orderConfirmation": true } },
+            { new: true }
+          );
+          if (claimedCustomerEmail) {
+            try {
+              await sendEmail({
+                to: customerEmail,
+                subject: `Order Confirmed (#${String(orderId).slice(-8).toUpperCase()}) — MyInspireTag`,
+                html: orderConfirmationTemplate({ order: confirmedOrder }),
+              });
+              logger.info(`📧 Order confirmation email dispatched for order ${orderId}`);
+            } catch (emailErr) {
+              logger.warn(`⚠️ Order confirmation email failed for order ${orderId}: ${emailErr.message}`);
+            }
+          }
+        }
+
+        // 2. Admin New Order Alert email (idempotent)
+        const adminRecipient = env.adminEmail || env.emailUser || null;
+        if (adminRecipient) {
+          const claimedAdminEmail = await Order.findOneAndUpdate(
+            { _id: orderId, "emailsSent.adminNewOrderAlert": { $ne: true } },
+            { $set: { "emailsSent.adminNewOrderAlert": true } },
+            { new: true }
+          );
+          if (claimedAdminEmail) {
+            try {
+              await sendEmail({
+                to: adminRecipient,
+                subject: `New Paid Order (#${String(orderId).slice(-8).toUpperCase()}) — MyInspireTag`,
+                html: adminNewOrderAlertTemplate({ order: confirmedOrder, customerEmail }),
+              });
+              logger.info(`📧 Admin new order alert email dispatched for order ${orderId}`);
+            } catch (adminEmailErr) {
+              logger.warn(`⚠️ Admin new order alert email failed for order ${orderId}: ${adminEmailErr.message}`);
+            }
+          }
+        }
+      }
+    } catch (postEmailErr) {
+      logger.warn(`⚠️ Post-payment email dispatch error for order ${orderId}: ${postEmailErr.message}`);
+    }
 
     return result;
   } catch (error) {
@@ -2143,6 +2445,39 @@ const updateOrder = async (id, payload, session = null, user = null) => {
     payload.fulfillmentStatus &&
     payload.fulfillmentStatus !== order.fulfillmentStatus
   ) {
+    // ✅ Dispatch idempotent Shipping Confirmation email when order transitions to "shipped"
+    if (payload.fulfillmentStatus === "shipped") {
+      try {
+        let recipientEmail =
+          updatedOrder?.shippingAddress?.email ||
+          updatedOrder?.guestCustomer?.email ||
+          order.shippingAddress?.email ||
+          order.guestCustomer?.email ||
+          null;
+        if (!recipientEmail && (updatedOrder?.user || order.user)) {
+          const buyerDoc = await User.findById(updatedOrder?.user || order.user).select("email").lean();
+          recipientEmail = buyerDoc?.email || null;
+        }
+        if (recipientEmail) {
+          const claimedShipEmail = await Order.findOneAndUpdate(
+            { _id: order._id, "emailsSent.shippingConfirmation": { $ne: true } },
+            { $set: { "emailsSent.shippingConfirmation": true } },
+            { new: true }
+          );
+          if (claimedShipEmail) {
+            await sendEmail({
+              to: recipientEmail,
+              subject: `Your MyInspireTag Order Has Shipped! (#${String(order._id).slice(-8).toUpperCase()})`,
+              html: shippingConfirmationTemplate({ order: updatedOrder || order }),
+            });
+            logger.info(`📧 Shipping confirmation email dispatched for order ${order._id}`);
+          }
+        }
+      } catch (shipEmailErr) {
+        logger.warn(`⚠️ Shipping confirmation email failed for order ${order._id}: ${shipEmailErr.message}`);
+      }
+    }
+
     const changeLog = {
       orderId: order._id,
       from: order.fulfillmentStatus,
@@ -2748,7 +3083,7 @@ const approveGiftMessage = async (orderId, adminNote = null) => {
         }
 
         await QuoteAssignment.findOneAndUpdate(
-          { tag: tagId, assignmentType: "tag" },
+          { quote: specificQuote._id, tag: tagId, assignmentType: "tag" },
           {
             quote: specificQuote._id,
             tag: tagId,
@@ -2768,7 +3103,7 @@ const approveGiftMessage = async (orderId, adminNote = null) => {
       for (const tagId of allTags) {
         await Tag.findByIdAndUpdate(tagId, { personalMessage: giftMsg, assignedOrderId: order._id });
         await QuoteAssignment.findOneAndUpdate(
-          { tag: tagId, assignmentType: "tag" },
+          { quote: quote._id, tag: tagId, assignmentType: "tag" },
           {
             quote: quote._id,
             tag: tagId,
@@ -2822,6 +3157,14 @@ const rejectGiftMessage = async (orderId, adminNote = null) => {
 
   if (!order) {
     throw new AppError(404, "Order not found");
+  }
+
+  if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) {
+    throw new AppError(
+      400,
+      "Cannot reject gift message for an unpaid, pending, or failed-payment order",
+      "UNPAID_GIFT_ORDER"
+    );
   }
 
   if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) {
@@ -3179,6 +3522,8 @@ export default {
   createCheckoutSession,
   createManualOrder,
   confirmPaymentAndAssignTag,
+  recordPaymentStatusTransition,
+  canTransitionPaymentStatus,
   claimGiftOrder,
   getOrderById,
   getUserOrders,

@@ -155,6 +155,68 @@ const bulkDeleteTags = async (tagIds) => {
   };
 };
 
+const normalizeTagCodeInput = (rawInput = "") => {
+  if (!rawInput || typeof rawInput !== "string") return "";
+  const trimmed = rawInput.trim();
+  const urlMatch = trimmed.match(/\/(?:t|tag)\/([^/?#]+)/i);
+  if (urlMatch) {
+    return decodeURIComponent(urlMatch[1]).trim();
+  }
+  return trimmed;
+};
+
+/**
+ * Connect an existing physical MyInspireTag to an authenticated user's account.
+ * Preserves all existing Collection (Favorite) and Reveal History (ScanHistory) data.
+ * Strictly prevents unauthorized ownership takeover of tags owned by another user.
+ */
+const connectTagToAccount = async (rawTagCode, userId) => {
+  const tagCode = normalizeTagCodeInput(rawTagCode);
+  if (!tagCode) {
+    throw new AppError(httpStatus.BAD_REQUEST, "Please enter a valid physical tag code");
+  }
+
+  const tag = await tagRepository.findByTagCode(tagCode);
+  if (!tag) {
+    throw new AppError(httpStatus.NOT_FOUND, "Physical tag not found. Please check your tag code.");
+  }
+
+  if (!tag.isActive) {
+    throw new AppError(httpStatus.BAD_REQUEST, "This physical tag is currently disabled.");
+  }
+
+  // Strict ownership guard: never allow unauthorized takeover
+  if (tag.owner && tag.owner.toString() !== userId.toString()) {
+    throw new AppError(
+      httpStatus.CONFLICT,
+      "This physical tag is already linked to another account."
+    );
+  }
+
+  // Idempotent if already linked to the same user
+  if (tag.owner && tag.owner.toString() === userId.toString()) {
+    return {
+      tag,
+      alreadyLinked: true,
+    };
+  }
+
+  const user = await User.findById(userId).select("isPremium subscriptionTier").lean();
+  const isSubscriber = Boolean(user?.isPremium || user?.subscriptionTier === "subscriber");
+
+  const updatedTag = await tagRepository.updateTag(tag._id, {
+    owner: userId,
+    isActivated: true,
+    activatedAt: tag.activatedAt || new Date(),
+    ...(isSubscriber ? { subscriptionType: "subscriber" } : {}),
+  });
+
+  return {
+    tag: updatedTag,
+    alreadyLinked: false,
+  };
+};
+
 const activateTag = async (tagCode, userId) => {
   const tag = await tagRepository.findByTagCode(tagCode);
 
@@ -1012,6 +1074,7 @@ export default {
   updateTag,
   deleteTag,
   activateTag,
+  connectTagToAccount,
   getUnusedTag,
   setPersonalMessage,
   getPersonalMessage,

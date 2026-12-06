@@ -23,3 +23,5 @@ export const uploadProductImages = upload.fields([
 ]);
 
 export const uploadSingleImage = upload.single("image");
+
+export const uploadSingleAudio = upload.single("audio");

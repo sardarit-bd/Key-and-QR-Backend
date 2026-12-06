@@ -18,6 +18,7 @@ const cartItemSchema = Joi.object({
     purchaseType: Joi.string().valid("self", "gift").default("self"),
     giftOption: Joi.string().valid("same", "different").default("same"),
     giftMessage: Joi.string().max(500).allow(null, ""),
+    giftSenderName: Joi.string().max(100).allow(null, ""),
     giftMessages: Joi.array().items(giftMessageEntryValidation).optional(),
 }).or("product", "productId"); // at least one of these must be present
 
@@ -34,18 +35,19 @@ const guestCheckoutSchema = Joi.object({
     purchaseType: Joi.string().valid("self", "gift").default("self"),
     giftOption: Joi.string().valid("same", "different").default("same"),
     giftMessage: Joi.string().max(500).allow(null, ""),
+    giftSenderName: Joi.string().max(100).allow(null, ""),
     giftMessages: Joi.array().items(giftMessageEntryValidation).optional(),
 
-    // Nested shape (preferred)
+    // Nested shape (preferred) — email is optional because Stripe Hosted Checkout collects it directly for guests
     guestCustomer: Joi.object({
         fullName: Joi.string().min(2).max(100).required(),
-        email: Joi.string().email().required(),
+        email: Joi.string().email().allow(null, "").optional(),
         phone: Joi.string().allow(null, ""),
     }),
 
     shippingAddress: Joi.object({
         fullName: Joi.string().min(2).max(100).required(),
-        email: Joi.string().email().required(),
+        email: Joi.string().email().allow(null, "").optional(),
         phone: Joi.string().allow(null, ""),
         address: Joi.string().required(),
         city: Joi.string().required(),
@@ -57,7 +59,7 @@ const guestCheckoutSchema = Joi.object({
     // Flat shape - this is what Checkout.jsx actually sends today.
     // We accept it here and normalize it into guestCustomer/shippingAddress below.
     fullName: Joi.string().min(2).max(100),
-    email: Joi.string().email(),
+    email: Joi.string().email().allow(null, "").optional(),
     phone: Joi.string().allow(null, ""),
     address: Joi.string(),
     city: Joi.string(),
@@ -103,19 +105,17 @@ export const validateCheckout = (req, res, next) => {
         };
     }
 
-    if (!value.guestCustomer && isGuest && value.email) {
+    if (!value.guestCustomer && isGuest && (value.fullName || value.email)) {
         value.guestCustomer = {
-            fullName: value.fullName,
-            email: value.email,
-            phone: value.phone,
+            fullName: value.fullName || null,
+            email: value.email || null,
+            phone: value.phone || null,
         };
     }
 
-    // Guests must end up with a full shipping address + guest customer info
-    // (whether they sent it nested or flat).
+    // Guests must end up with a full shipping address (email is collected by Stripe Hosted Checkout if not already known).
     if (isGuest) {
         const missing = [];
-        if (!value.guestCustomer?.email) missing.push('"guestCustomer" is required');
         if (
             !value.shippingAddress?.fullName ||
             !value.shippingAddress?.address ||
@@ -142,6 +142,63 @@ export const validateCheckout = (req, res, next) => {
             message: "Validation failed",
             data: ['"productId" or "items" is required'],
         });
+    }
+
+    // Enforce USA-only domestic shipping
+    const rawCountry = value.shippingAddress?.country || value.country || null;
+    if (rawCountry) {
+        const normalizedCountry = rawCountry.toString().trim().toUpperCase();
+        const ALLOWED_US_VALUES = new Set(["US", "USA", "UNITED STATES", "UNITED STATES OF AMERICA"]);
+        if (!ALLOWED_US_VALUES.has(normalizedCountry)) {
+            return res.status(400).json({
+                success: false,
+                message: "Domestic shipping is currently available within the United States (USA) only.",
+                data: ['"shippingAddress.country" must be United States (US)'],
+            });
+        }
+        if (value.shippingAddress) {
+            value.shippingAddress.country = "US";
+        }
+        value.country = "US";
+    }
+
+    // Validate required gift message when purchasing as a gift (From / giftSenderName remains optional)
+    const giftItems = Array.isArray(value.items)
+        ? value.items.filter((i) => i.purchaseType === "gift")
+        : [];
+    const hasRootGift = value.purchaseType === "gift";
+    if (!value.orderId && (hasRootGift || giftItems.length > 0)) {
+        const hasValidRootMsg =
+            typeof value.giftMessage === "string" && value.giftMessage.trim().length > 0;
+        const hasValidRootMsgs =
+            Array.isArray(value.giftMessages) &&
+            value.giftMessages.length > 0 &&
+            value.giftMessages.every((m) => typeof m.message === "string" && m.message.trim().length > 0);
+
+        if (giftItems.length > 0) {
+            for (const gi of giftItems) {
+                const itemHasMsg =
+                    typeof gi.giftMessage === "string" && gi.giftMessage.trim().length > 0;
+                const itemHasMsgs =
+                    gi.giftOption === "different" &&
+                    Array.isArray(gi.giftMessages) &&
+                    gi.giftMessages.length > 0 &&
+                    gi.giftMessages.every((m) => typeof m.message === "string" && m.message.trim().length > 0);
+                if (!itemHasMsg && !itemHasMsgs && !hasValidRootMsg && !hasValidRootMsgs) {
+                    return res.status(400).json({
+                        success: false,
+                        message: "A gift message is required for gift orders.",
+                        data: ['"giftMessage" is required for gift items'],
+                    });
+                }
+            }
+        } else if (!hasValidRootMsg && !hasValidRootMsgs) {
+            return res.status(400).json({
+                success: false,
+                message: "A gift message is required for gift orders.",
+                data: ['"giftMessage" is required for gift orders'],
+            });
+        }
     }
 
     req.body = value;

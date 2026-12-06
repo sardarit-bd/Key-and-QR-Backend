@@ -1,6 +1,7 @@
 import express from "express";
 import roles from "../../constants/roles.js";
 import auth from "../../middlewares/auth.middleware.js";
+import optionalAuth from "../../middlewares/optionalAuth.middleware.js";
 import validateRequest from "../../middlewares/validate.middleware.js";
 import authController from "./auth.controller.js";
 import guestClaimController from "./guestClaim.controller.js";
@@ -9,8 +10,10 @@ import {
     forgotPasswordValidationSchema,
     loginValidationSchema,
     registerValidationSchema,
+    resendVerificationValidationSchema,
     resetPasswordValidationSchema,
     updateProfileValidationSchema,
+    verifyEmailValidationSchema,
 } from "./auth.validation.js";
 import { uploadSingleImage } from "../../middlewares/upload.middleware.js";
 import {
@@ -38,6 +41,26 @@ router.post(
     loginLimiter,
     validateRequest(loginValidationSchema),
     authController.login
+);
+
+// ===============================
+// EMAIL VERIFICATION OTP ROUTES
+// ===============================
+
+router.post(
+    "/verify-email",
+    loginLimiter,
+    optionalAuth(),
+    validateRequest(verifyEmailValidationSchema),
+    authController.verifyEmail
+);
+
+router.post(
+    "/resend-verification",
+    passwordResetLimiter,
+    optionalAuth(),
+    validateRequest(resendVerificationValidationSchema),
+    authController.resendVerification
 );
 
 // ===============================

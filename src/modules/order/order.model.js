@@ -361,6 +361,42 @@ const orderSchema = new mongoose.Schema(
             default: null,
         },
 
+        lastReconciledAt: {
+            type: Date,
+            default: null,
+        },
+
+        reconciliationAttempts: {
+            type: Number,
+            default: 0,
+        },
+
+        paymentAuditLog: {
+            type: [
+                {
+                    fromStatus: { type: String, default: null },
+                    toStatus: { type: String, required: true },
+                    source: { type: String, default: "system" },
+                    eventId: { type: String, default: null },
+                    stripeSessionId: { type: String, default: null },
+                    stripePaymentIntentId: { type: String, default: null },
+                    note: { type: String, default: null },
+                    at: { type: Date, default: Date.now },
+                },
+            ],
+            default: [],
+        },
+
+        // ============================================================
+        // TRANSACTIONAL EMAIL IDEMPOTENCY TRACKING
+        // ============================================================
+
+        emailsSent: {
+            orderConfirmation: { type: Boolean, default: false },
+            adminNewOrderAlert: { type: Boolean, default: false },
+            shippingConfirmation: { type: Boolean, default: false },
+        },
+
         // ============================================================
         // INVENTORY TRACKING
         // ============================================================
@@ -501,6 +537,7 @@ const orderSchema = new mongoose.Schema(
 orderSchema.index({ user: 1, createdAt: -1 });
 orderSchema.index({ fulfillmentStatus: 1 });
 orderSchema.index({ paymentStatus: 1 });
+orderSchema.index({ paymentStatus: 1, createdAt: -1 });
 
 // NEW: Items indexes
 orderSchema.index({ "items.product": 1 });

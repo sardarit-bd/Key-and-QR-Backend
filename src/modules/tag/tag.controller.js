@@ -77,6 +77,22 @@ const activateTag = catchAsync(async (req, res) => {
   });
 });
 
+const connectTag = catchAsync(async (req, res) => {
+  const userId = req.user.userId;
+  const tagCode = req.body?.tagCode || req.params?.tagCode;
+
+  const result = await tagService.connectTagToAccount(tagCode, userId);
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: result.alreadyLinked
+      ? "This physical tag is already connected to your account"
+      : "Physical tag connected to your account successfully",
+    data: result,
+  });
+});
+
 const resolveTag = catchAsync(async (req, res) => {
   const { tagCode } = req.params;
 
@@ -367,6 +383,7 @@ export default {
   updateTag,
   deleteTag,
   activateTag,
+  connectTag,
   resolveTag,
   setPersonalMessage,
   getPersonalMessage,

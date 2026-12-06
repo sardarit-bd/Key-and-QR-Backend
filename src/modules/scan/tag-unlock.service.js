@@ -21,6 +21,23 @@ import { getDayKey, getNextAvailableAt } from "../../utils/dateUtils.js";
 const ROLLING_24H_MS = 24 * 60 * 60 * 1000;
 
 /**
+ * Calculate the exact cutoff date 6 calendar months prior to `referenceDate`.
+ * Quotes revealed for a (User + Tag + Quote) combination before this cutoff
+ * become eligible again.
+ */
+const getSixMonthsAgoDate = (referenceDate = new Date()) => {
+    const cutoff = new Date(referenceDate);
+    const originalDay = cutoff.getUTCDate();
+    cutoff.setUTCDate(1);
+    cutoff.setUTCMonth(cutoff.getUTCMonth() - 6);
+    const lastDayOfMonth = new Date(
+        Date.UTC(cutoff.getUTCFullYear(), cutoff.getUTCMonth() + 1, 0)
+    ).getUTCDate();
+    cutoff.setUTCDate(Math.min(originalDay, lastDayOfMonth));
+    return cutoff;
+};
+
+/**
  * Mark a gifted physical tag's personal message as opened.
  * Strictly separate from normal quote reveals (never consumes quota or replaces normal quote).
  */
@@ -86,7 +103,7 @@ const syncReceivedQuoteForUser = async (targetUserId, quoteDoc, quoteSource, tag
                 order: quoteDoc.order || tag?.assignedOrderId || null,
                 category: categoryDoc?._id || null,
                 categorySlug: categoryDoc?.slug || (quoteDoc.category ? quoteDoc.category.toString().toLowerCase() : "inspire"),
-                receivedAt: new Date(),
+                receivedAt: revealedAt,
                 source: quoteSource === "personal" ? "personal" : "scan",
                 dayKey: todayKey,
                 isRead: true,
@@ -780,6 +797,51 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
         assignmentSourceType = null;
     }
 
+    // Compute 6-month no-repeat quote exclusion list for exact (User + Tag + Quote) combination.
+    // Full reveal history is preserved permanently; quotes revealed > 6 months ago become eligible again.
+    const sixMonthsAgo = getSixMonthsAgoDate();
+    const recentSixMonthQuoteIds = [];
+    const recentSixMonthQuoteIdSet = new Set();
+
+    const addRecentQuoteId = (id) => {
+        if (!id) return;
+        const key = id.toString();
+        if (!recentSixMonthQuoteIdSet.has(key)) {
+            recentSixMonthQuoteIdSet.add(key);
+            recentSixMonthQuoteIds.push(id);
+        }
+    };
+
+    try {
+        const recentScanIds = await scanRepository.getRecentlyRevealedQuoteIds(
+            tag._id,
+            targetUserId,
+            sixMonthsAgo
+        );
+        if (Array.isArray(recentScanIds)) {
+            for (const rid of recentScanIds) addRecentQuoteId(rid);
+        }
+    } catch (err) {}
+
+    if (targetUserId) {
+        try {
+            const recentTagReceivedIds = await ReceivedQuote.find({
+                user: targetUserId,
+                "metadata.tagId": tag._id,
+                receivedAt: { $gt: sixMonthsAgo },
+            }).distinct("quote");
+            if (Array.isArray(recentTagReceivedIds)) {
+                for (const rid of recentTagReceivedIds) addRecentQuoteId(rid);
+            }
+        } catch (err) {}
+    }
+
+    if (assignedQuote && recentSixMonthQuoteIdSet.has(assignedQuote._id.toString())) {
+        bypassedAssignedQuoteId = assignedQuote._id;
+        assignedQuote = null;
+        assignmentSourceType = null;
+    }
+
     if (assignedQuote && targetUserId) {
         try {
             const alreadyReceivedOnPriorDay = await receivedQuoteRepository.hasReceivedQuoteOnPriorDay(
@@ -809,25 +871,27 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
         selectedQuote = assignedQuote;
         quoteSource = assignmentSourceType;
     } else {
-        // Priority 3: Rotating random quote bypassing already received quotes (and excluding personal gift quotes)
+        // Priority 3: Rotating random quote enforcing 6-month (User + Tag + Quote) no-repeat rule
         const excludeIds = [];
-        if (bypassedAssignedQuoteId) {
+        const excludeIdSet = new Set();
+        const pushExcludeId = (id) => {
+            if (!id) return;
+            const key = id.toString();
+            if (excludeIdSet.has(key)) return;
+            excludeIdSet.add(key);
             try {
-                excludeIds.push(new mongoose.Types.ObjectId(bypassedAssignedQuoteId));
+                excludeIds.push(new mongoose.Types.ObjectId(id));
             } catch {
-                excludeIds.push(bypassedAssignedQuoteId);
+                excludeIds.push(id);
             }
+        };
+
+        if (bypassedAssignedQuoteId) {
+            pushExcludeId(bypassedAssignedQuoteId);
         }
 
-        if (targetUserId) {
-            try {
-                const receivedQuoteIds = await ReceivedQuote.find({ user: targetUserId }).distinct("quote");
-                if (Array.isArray(receivedQuoteIds) && receivedQuoteIds.length > 0) {
-                    for (const rid of receivedQuoteIds) {
-                        if (rid) excludeIds.push(rid);
-                    }
-                }
-            } catch (err) {}
+        for (const rid of recentSixMonthQuoteIds) {
+            pushExcludeId(rid);
         }
 
         // Resolve target category filter:
@@ -935,24 +999,28 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
         tag.firstRevealCompleted = true;
     }
 
-    // Persist scan history & public scan
+    // Persist complete reveal history with reveal timestamp
+    const revealedAt = new Date();
     await scanRepository.createPublicScan({
         tag: tag._id,
         quote: selectedQuote._id,
         category: selectedQuote.category,
         scanDateKey: todayKey,
         sourceType: quoteSource,
+        revealedAt,
     });
 
-    if (user?.userId) {
+    const scanUserId = user?.userId || user?._id || user?.id || null;
+    if (scanUserId) {
         try {
             await scanRepository.createScan({
                 tag: tag._id,
-                user: user.userId,
+                user: scanUserId,
                 quote: selectedQuote._id,
                 category: selectedQuote.category,
                 scanDateKey: todayKey,
                 sourceType: quoteSource,
+                revealedAt,
             });
         } catch (err) {}
     }
@@ -976,7 +1044,7 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
                 quote: selectedQuote._id,
                 category: categoryDoc?._id || null,
                 categorySlug: categoryDoc?.slug || (selectedQuote.category ? selectedQuote.category.toString().toLowerCase() : "inspire"),
-                receivedAt: new Date(),
+                receivedAt: revealedAt,
                 source: "scan",
                 dayKey: todayKey,
                 isRead: true,
