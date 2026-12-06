@@ -66,8 +66,9 @@ jobs:
 
               cd /var/www/myinspiretag/backend
 
-              echo "Pulling latest backend code..."
-              git pull --ff-only origin main
+              echo "Syncing latest backend code..."
+              git fetch origin main
+              git reset --hard origin/main
 
               echo "Installing production dependencies..."
               npm ci --omit=dev
