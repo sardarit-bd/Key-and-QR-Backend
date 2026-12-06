@@ -38,6 +38,12 @@ const scanHistorySchema = new mongoose.Schema(
       type: String,
       default: "random",
     },
+
+    revealedAt: {
+      type: Date,
+      default: Date.now,
+      index: true,
+    },
   },
   { timestamps: true }
 );
@@ -54,6 +60,9 @@ scanHistorySchema.index({ user: 1, createdAt: -1 });
 scanHistorySchema.index({ user: 1, scanDateKey: 1 });
 // Supports category filtering + createdAt sorting in scan history queries.
 scanHistorySchema.index({ user: 1, category: 1, createdAt: -1 });
+// Supports 6-month User + Tag + Quote no-repeat lookups.
+scanHistorySchema.index({ user: 1, tag: 1, createdAt: -1 });
+scanHistorySchema.index({ user: 1, tag: 1, revealedAt: -1 });
 
 const ScanHistory = mongoose.model("ScanHistory", scanHistorySchema);
 
