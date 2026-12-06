@@ -27,6 +27,8 @@ export const createQuoteValidation = Joi.object({
 
   allowReuse: Joi.boolean().optional(),
 
+  isHero: Joi.boolean().optional(),
+
   editorData: Joi.object().optional().allow(null),
 
   renderedImages: Joi.object().optional().allow(null),
@@ -52,6 +54,8 @@ export const updateQuoteValidation = Joi.object({
   allowReuse: Joi.boolean().optional(),
 
   isActive: Joi.boolean(),
+
+  isHero: Joi.boolean().optional(),
 
   editorData: Joi.object().optional().allow(null),
 

@@ -15,7 +15,7 @@ const router = express.Router();
 
 router.get("/random", optionalAuth(), quoteController.getRandomQuote);
 router.get("/explore", auth(), quoteController.getExploreQuotes);
-router.get("/public/:id", auth(), quoteController.getPublicQuoteById);
+router.get("/public/:id", quoteController.getPublicQuoteById);
 
 // Admin & Moderator routes
 router.post(
@@ -55,6 +55,13 @@ router.patch(
   auth(),
   roleMiddleware(roles.ADMIN, roles.MODERATOR),
   quoteController.toggleQuoteActive
+);
+
+router.patch(
+  "/:id/toggle-hero",
+  auth(),
+  roleMiddleware(roles.ADMIN, roles.MODERATOR),
+  quoteController.toggleQuoteHero
 );
 
 router.delete(

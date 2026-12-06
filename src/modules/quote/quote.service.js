@@ -48,7 +48,15 @@ const createQuote = async (payload, imageFile) => {
 /**
  * Get all quotes (with filters)
  */
-const getAllQuotes = async ({ page, limit, search, category, isActive, allowReuse }) => {
+const getAllQuotes = async ({
+  page,
+  limit,
+  search,
+  category,
+  isActive,
+  allowReuse,
+  isPersonalGift = false,
+}) => {
   return quoteRepository.getAllQuotes({
     page,
     limit,
@@ -56,6 +64,7 @@ const getAllQuotes = async ({ page, limit, search, category, isActive, allowReus
     category,
     isActive,
     allowReuse,
+    isPersonalGift,
   });
 };
 
@@ -78,7 +87,7 @@ const getQuoteById = async (id) => {
 const getPublicQuoteById = async (id) => {
   const quote = await quoteRepository.findById(id);
 
-  if (!quote || quote.isActive === false) {
+  if (!quote || quote.isActive === false || quote.isPersonalGift === true || quote.isGift === true) {
     throw new AppError(httpStatus.NOT_FOUND, "Quote not found or inactive");
   }
 
@@ -105,6 +114,7 @@ const getExploreQuotes = async ({ page = 1, limit = 12, search = "", category = 
     search,
     category,
     isActive: true,
+    isPersonalGift: false,
   });
 
   let quotes = result.data.map((quote) => ({
@@ -273,6 +283,19 @@ const toggleQuoteActive = async (id) => {
 };
 
 /**
+ Toggle hero quote (First Reveal)
+ */
+const toggleQuoteHero = async (id) => {
+  const quote = await quoteRepository.findById(id);
+
+  if (!quote) {
+    throw new AppError(httpStatus.NOT_FOUND, "Quote not found");
+  }
+
+  return quoteRepository.toggleHero(id);
+};
+
+/**
  Get random quote
  */
 const getRandomQuote = async (category = null) => {
@@ -288,5 +311,6 @@ export default {
   updateQuote,
   deleteQuote,
   toggleQuoteActive,
+  toggleQuoteHero,
   getRandomQuote,
 };

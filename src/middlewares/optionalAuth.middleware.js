@@ -24,7 +24,7 @@ const optionalAuth = () => {
         const decoded = verifyAccessToken(token);
         const user = await User.findById(decoded.userId).select("-password");
 
-        if (!user || user.isDeleted) {
+        if (!user || user.isDeleted || user.isSuspended) {
           req.user = null;
           return next();
         }

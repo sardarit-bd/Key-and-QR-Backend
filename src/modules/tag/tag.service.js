@@ -170,7 +170,7 @@ const activateTag = async (tagCode, userId) => {
     throw new AppError(httpStatus.BAD_REQUEST, "Tag is disabled");
   }
 
-  if (tag.isActivated) {
+  if (tag.isActivated && tag.owner) {
     throw new AppError(httpStatus.CONFLICT, "Tag already activated");
   }
 

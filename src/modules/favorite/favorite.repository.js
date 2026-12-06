@@ -5,7 +5,11 @@ import Product from "../../models/product.model.js";
 /**
  * Create a favorite
  */
-const createFavorite = (payload) => {
+const createFavorite = async (payload, session = null) => {
+    if (session) {
+        const [doc] = await Favorite.create([payload], { session, ordered: true });
+        return doc;
+    }
     return Favorite.create(payload);
 };
 
@@ -193,17 +197,20 @@ const getFavoriteById = (id, userId) => {
 /**
  * Delete favorite (hard delete for simplicity)
  */
-const deleteFavorite = (id, userId) => {
-    return Favorite.findOneAndDelete({
-        _id: id,
-        user: userId,
-    });
+const deleteFavorite = (id, userId, session = null) => {
+    return Favorite.findOneAndDelete(
+        {
+            _id: id,
+            user: userId,
+        },
+        session ? { session } : undefined
+    );
 };
 
 /**
  * Soft delete favorite (keep for audit)
  */
-const softDeleteFavorite = (id, userId) => {
+const softDeleteFavorite = (id, userId, session = null) => {
     return Favorite.findOneAndUpdate(
         {
             _id: id,
@@ -213,16 +220,14 @@ const softDeleteFavorite = (id, userId) => {
         {
             isDeleted: true,
         },
-        {
-            new: true,
-        }
+        session ? { new: true, session } : { new: true }
     );
 };
 
 /**
  * Delete favorite by reference (product or quote)
  */
-const deleteFavoriteByReference = (userId, productId = null, quoteId = null) => {
+const deleteFavoriteByReference = (userId, productId = null, quoteId = null, session = null) => {
     const filter = {
         user: userId,
         isDeleted: false,
@@ -231,13 +236,13 @@ const deleteFavoriteByReference = (userId, productId = null, quoteId = null) => 
     if (productId) filter.product = productId;
     if (quoteId) filter.quote = quoteId;
     
-    return Favorite.findOneAndDelete(filter);
+    return Favorite.findOneAndDelete(filter, session ? { session } : undefined);
 };
 
 /**
  * Batch create favorites
  */
-const batchCreateFavorites = async (userId, items) => {
+const batchCreateFavorites = async (userId, items, session = null) => {
     const favorites = items.map(item => ({
         user: userId,
         product: item.productId || null,
@@ -245,13 +250,16 @@ const batchCreateFavorites = async (userId, items) => {
         type: item.productId ? 'product' : 'quote',
     }));
 
-    return Favorite.insertMany(favorites, { ordered: false });
+    return Favorite.insertMany(
+        favorites,
+        session ? { ordered: true, session } : { ordered: false }
+    );
 };
 
 /**
  * Get favorite count by type
  */
-const getFavoriteCountByType = async (userId, type = null) => {
+const getFavoriteCountByType = async (userId, type = null, session = null) => {
     const filter = {
         user: userId,
         isDeleted: false,
@@ -261,7 +269,27 @@ const getFavoriteCountByType = async (userId, type = null) => {
         filter.type = type;
     }
     
-    return Favorite.countDocuments(filter);
+    const query = Favorite.countDocuments(filter);
+    if (session) query.session(session);
+    return query;
+};
+
+/**
+ * Find already-favorited active product IDs for a user in a single $in query.
+ */
+const findExistingProductFavoriteIds = async (userId, productIds, session = null) => {
+    if (!productIds || productIds.length === 0) return new Set();
+
+    const query = Favorite.find({
+        user: userId,
+        isDeleted: false,
+        type: "product",
+        product: { $in: productIds },
+    }).select("product");
+
+    if (session) query.session(session);
+    const docs = await query.lean();
+    return new Set(docs.map((doc) => doc.product.toString()));
 };
 
 /**
@@ -320,6 +348,7 @@ export default {
     deleteFavoriteByReference,
     batchCreateFavorites,
     getFavoriteCountByType,
+    findExistingProductFavoriteIds,
     checkMultipleFavorites,
     getFavoritesByQuoteIds,
 };

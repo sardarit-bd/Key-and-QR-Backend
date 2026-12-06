@@ -49,6 +49,7 @@ const guestCheckoutSchema = Joi.object({
         phone: Joi.string().allow(null, ""),
         address: Joi.string().required(),
         city: Joi.string().required(),
+        state: Joi.string().max(100).allow(null, ""),
         postalCode: Joi.string().required(),
         country: Joi.string().required(),
     }),
@@ -60,6 +61,7 @@ const guestCheckoutSchema = Joi.object({
     phone: Joi.string().allow(null, ""),
     address: Joi.string(),
     city: Joi.string(),
+    state: Joi.string().max(100).allow(null, ""),
     postalCode: Joi.string(),
     country: Joi.string(),
 })
@@ -95,6 +97,7 @@ export const validateCheckout = (req, res, next) => {
             phone: value.phone,
             address: value.address,
             city: value.city,
+            state: value.state || null,
             postalCode: value.postalCode,
             country: value.country,
         };

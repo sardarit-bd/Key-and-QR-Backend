@@ -40,6 +40,13 @@ const auth = (...requiredRoles) => {
         throw new AppError(httpStatus.UNAUTHORIZED, "Account has been deleted");
       }
 
+      if (user.isSuspended) {
+        throw new AppError(
+          httpStatus.FORBIDDEN,
+          "Your account has been suspended. Please contact support."
+        );
+      }
+
       // Set user in request
       req.user = {
         userId: user._id.toString(),

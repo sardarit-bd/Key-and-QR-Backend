@@ -95,6 +95,7 @@ router.post(
 
 router.get("/google", authController.googleLogin);
 router.get("/google/callback", authController.googleCallback);
+router.post("/social/exchange", loginLimiter, authController.exchangeSocialCode);
 router.get("/social/success", authController.socialLoginSuccess);
 
 // ===============================

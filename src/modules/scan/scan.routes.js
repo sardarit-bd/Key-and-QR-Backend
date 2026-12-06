@@ -33,6 +33,14 @@ router.post(
     scanController.revealTag
 );
 
+// Mark gifted tag message as opened (does NOT consume or replace normal quote)
+router.post(
+    "/gift-opened/:tagCode",
+    publicScanLimiter,
+    optionalAuth(),
+    scanController.markGiftOpened
+);
+
 // ===============================
 // EXISTING ROUTES (Maintained)
 // ===============================

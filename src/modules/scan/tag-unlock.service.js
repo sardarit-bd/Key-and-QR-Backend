@@ -1,5 +1,6 @@
 import httpStatus from "../../constants/httpStatus.js";
 import AppError from "../../utils/AppError.js";
+import Tag from "../tag/tag.model.js";
 import tagRepository from "../tag/tag.repository.js";
 import scanRepository from "./scan.repository.js";
 import Quote from "../quote/quote.model.js";
@@ -14,7 +15,54 @@ import receivedQuoteRepository from "../received-quote/receivedQuote.repository.
 import subscriptionRepository from "../subscription/subscription.repository.js";
 import streakService from "../streak/streak.service.js";
 import User from "../../models/user.model.js";
+import quoteRepository from "../quote/quote.repository.js";
 import { getDayKey, getNextAvailableAt } from "../../utils/dateUtils.js";
+
+const ROLLING_24H_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Mark a gifted physical tag's personal message as opened.
+ * Strictly separate from normal quote reveals (never consumes quota or replaces normal quote).
+ */
+const markGiftOpened = async (tagCode) => {
+    if (!tagCode || typeof tagCode !== "string" || !tagCode.trim()) {
+        throw new AppError(httpStatus.BAD_REQUEST, "Invalid QR code", "INVALID_TAG_CODE");
+    }
+
+    const tag = await tagRepository.findByTagCode(tagCode.trim());
+    if (!tag) {
+        throw new AppError(httpStatus.NOT_FOUND, "QR code not found", "TAG_NOT_FOUND");
+    }
+
+    if (!tag.isActive) {
+        throw new AppError(httpStatus.BAD_REQUEST, "This QR code is no longer active", "TAG_INACTIVE");
+    }
+
+    const { giftDedication } = await resolveGiftDedication(tag);
+    if (!giftDedication) {
+        throw new AppError(httpStatus.BAD_REQUEST, "No gift message found for this QR code", "NO_GIFT_MESSAGE");
+    }
+
+    if (!tag.giftOpenedAt) {
+        const openedAt = new Date();
+        await tagRepository.updateTag(tag._id, { giftOpenedAt: openedAt });
+        return { tagCode: tag.tagCode, giftOpenedAt: openedAt };
+    }
+
+    return { tagCode: tag.tagCode, giftOpenedAt: tag.giftOpenedAt };
+};
+
+const getActiveSelectableCategories = async () => {
+    try {
+        const cats = await Category.find({ isActive: true })
+            .sort({ sortOrder: 1, name: 1 })
+            .select("_id name slug icon color isPremium")
+            .lean();
+        return cats || [];
+    } catch {
+        return [];
+    }
+};
 
 const syncReceivedQuoteForUser = async (targetUserId, quoteDoc, quoteSource, tag, explicitTodayKey = null, tz = null) => {
     if (!targetUserId || !quoteDoc?._id) return;
@@ -271,22 +319,8 @@ const publicUnlock = async (tagCode, user = null, tzOrReq = null) => {
         );
     }
 
-    // First-scan activation for unowned tags (state flag only, no scan records)
-    if (!tag.isActivated) {
-        const activated = await tagRepository.activateTagIfNotActivated(tag.tagCode);
-        if (activated) {
-            tag = activated;
-        } else {
-            tag = await tagRepository.findByTagCode(tagCode.trim());
-            if (!tag || !tag.isActivated) {
-                throw new AppError(
-                    httpStatus.BAD_REQUEST,
-                    "This QR code has not been activated yet",
-                    "TAG_NOT_ACTIVATED"
-                );
-            }
-        }
-    }
+    // Read-only preview: do NOT mutate tag.isActivated on GET requests.
+    // Activation happens on explicit POST /scan/reveal/:tagCode or POST /tags/activate/:tagCode.
 
     // Resolve minimal safe gift claim metadata
     let giftInfo = null;
@@ -320,50 +354,12 @@ const publicUnlock = async (tagCode, user = null, tzOrReq = null) => {
 
     const isAlreadyOwned = Boolean(tag.owner && (!user || tag.owner.toString() !== (user._id || user.id || user.userId)?.toString()));
     const isOwner = Boolean(user && tag.owner && tag.owner.toString() === (user._id || user.id || user.userId)?.toString());
-    const shouldShowDedicationAsMain = giftDedication && !hasViewedDedication && (!isTagClaimed || !isAlreadyOwned);
-
-    // Initial gift dedication scan (unclaimed or not yet viewed)
-    if (shouldShowDedicationAsMain) {
-
-        const personalPayload = {
-            _id: giftQuote?._id || null,
-            quote: giftDedication.text,
-            text: giftDedication.text,
-            category: giftQuote?.category || "gift",
-            author: giftDedication.senderName,
-            description: null,
-            image: null,
-            theme: null,
-            editorData: null,
-            allowReuse: false,
-            isPersonalMessage: true,
-            isGift: true,
-            sourceType: "personal",
-            gift: giftInfo,
-            isGift: Boolean(giftInfo?.isGift || giftDedication),
-            giftOrderId: giftInfo?.orderId || giftDedication.orderId || null,
-            isClaimable: Boolean(giftInfo?.isClaimable),
-            giftDedication,
-        };
-
-        return {
-            ...personalPayload,
-            canReveal: false,
-            remainingQuotesToday: 0,
-            dailyLimit: 1,
-            usedToday: 1,
-            latestQuote: personalPayload,
-            giftDedication,
-            isAlreadyOwned,
-            isOwner,
-        };
-    }
+    // Gifted first-scan ceremony is strictly separate from normal quote reveal quota
+    const giftCeremonyPending = Boolean(giftDedication && !tag.giftOpenedAt && (!isTagClaimed || !isAlreadyOwned));
 
     const authUserId = user?.userId || user?._id || user?.id || null;
 
-    // Resolve user tier and daily limit (free: 1, subscriber: 3).
-    // CRITICAL: Only an actively logged-in subscriber is granted the subscriber 3/day tier.
-    // Unauthenticated/guest visitors on a physical tag get the standard 1/day quota.
+    // Resolve user tier and daily limit (free: 1 per rolling 24h, subscriber: 3/day).
     let isSubscriber = false;
     if (authUserId) {
         try {
@@ -384,62 +380,48 @@ const publicUnlock = async (tagCode, user = null, tzOrReq = null) => {
     }
     const dailyLimit = isSubscriber ? 3 : 1;
 
-    // Check today's usage and active quote for this tag WITHOUT creating duplicate records
+    // Check active quote & rolling 24h window WITHOUT mutating DB
     let usedToday = 0;
     let latestRevealedQuote = null;
+    let latestRevealedAt = null;
     let latestSource = "random";
 
-    // 1. First, check if this physical tag already has an unlocked quote today or in the rolling 24-hour window
-    const publicDailyScan = await scanRepository.getPublicDailyScan(tag._id, todayKey);
-    if (publicDailyScan?.quote && publicDailyScan.quote.isActive !== false) {
-        usedToday = 1;
-        latestRevealedQuote = publicDailyScan.quote;
-        latestSource = publicDailyScan.sourceType || "scan";
+    // Always fetch the most recent scan on this tag so "View Current Quote" works even after 24h passes
+    const lastTagScan = await scanRepository.getLastScan(tag._id);
+    if (lastTagScan?.quote && lastTagScan.quote.isActive !== false && !lastTagScan.quote.isPersonalGift) {
+        latestRevealedQuote = lastTagScan.quote;
+        latestRevealedAt = lastTagScan.createdAt ? new Date(lastTagScan.createdAt) : null;
+        latestSource = lastTagScan.sourceType || "scan";
     }
 
-    // 2. If user is authenticated, check their own received quotes today
-    if (authUserId) {
-        const userUsage = await receivedQuoteRepository.countToday(authUserId, todayKey);
-        if (userUsage > 0) {
-            usedToday = Math.max(usedToday, userUsage);
-            const userQuotes = await receivedQuoteRepository.getTodayReceivedQuotes(authUserId, todayKey);
-            if (userQuotes && userQuotes.length > 0 && userQuotes[0]?.quote) {
-                if (!latestRevealedQuote || isSubscriber) {
-                    latestRevealedQuote = userQuotes[0].quote;
-                    latestSource = userQuotes[0].source || "scan";
+    const nowMs = Date.now();
+    if (!isSubscriber) {
+        // Free physical tag: strict rolling 24-hour window from last reveal
+        if (latestRevealedAt && nowMs - latestRevealedAt.getTime() < ROLLING_24H_MS) {
+            usedToday = 1;
+        }
+        if (authUserId && usedToday === 0) {
+            const recentReceived = await receivedQuoteRepository.getQuotesWithin24Hours(authUserId, tag._id);
+            if (recentReceived && recentReceived.length > 0 && recentReceived[0]?.quote && !recentReceived[0].quote.isPersonalGift) {
+                latestRevealedQuote = recentReceived[0].quote;
+                latestRevealedAt = recentReceived[0].receivedAt ? new Date(recentReceived[0].receivedAt) : new Date(recentReceived[0].createdAt);
+                latestSource = recentReceived[0].source || "scan";
+                if (latestRevealedAt && nowMs - latestRevealedAt.getTime() < ROLLING_24H_MS) {
+                    usedToday = 1;
                 }
             }
         }
-    } else {
-        // 3. Unauthenticated / Logged-out scan:
-        // If no tag scan was found yet, check if the tag or tag owner has a quote within the 24-hour window
-        if (!latestRevealedQuote) {
-            try {
-                const recentReceived = await receivedQuoteRepository.getQuotesWithin24Hours(tag.owner || null, tag._id);
-                if (recentReceived && recentReceived.length > 0 && recentReceived[0]?.quote) {
-                    latestRevealedQuote = recentReceived[0].quote;
-                    latestSource = recentReceived[0].source || "scan";
-                    usedToday = 1;
-
-                    // Bridge to ScanHistory so all subsequent guest scans see it immediately
-                    try {
-                        await scanRepository.createPublicScan({
-                            tag: tag._id,
-                            quote: latestRevealedQuote._id,
-                            category: latestRevealedQuote.category || "inspire",
-                            scanDateKey: todayKey,
-                            sourceType: latestSource,
-                        });
-                    } catch (bridgeErr) {}
-                }
-            } catch (err) {}
+    } else if (authUserId) {
+        const userUsage = await receivedQuoteRepository.countToday(authUserId, todayKey);
+        usedToday = userUsage;
+        if (userUsage > 0) {
+            const userQuotes = await receivedQuoteRepository.getTodayReceivedQuotes(authUserId, todayKey);
+            if (userQuotes && userQuotes.length > 0 && userQuotes[0]?.quote) {
+                latestRevealedQuote = userQuotes[0].quote;
+                latestRevealedAt = userQuotes[0].receivedAt ? new Date(userQuotes[0].receivedAt) : null;
+                latestSource = userQuotes[0].source || "scan";
+            }
         }
-    }
-
-    // For unauthenticated scans, if an active quote already exists for this tag today or within 24h,
-    // mark usedToday = 1 so the guest cannot reveal a second, different quote
-    if (!authUserId && latestRevealedQuote) {
-        usedToday = 1;
     }
 
     const canReveal = usedToday < dailyLimit;
@@ -449,22 +431,34 @@ const publicUnlock = async (tagCode, user = null, tzOrReq = null) => {
     let nextResetTime = null;
     let timeUntilResetMs = 0;
     if (dailyLimitReached) {
-        nextResetTime = getNextAvailableAt(tzOrReq || tz);
-        timeUntilResetMs = Math.max(0, new Date(nextResetTime).getTime() - Date.now());
+        if (!isSubscriber && latestRevealedAt) {
+            const nextMs = latestRevealedAt.getTime() + ROLLING_24H_MS;
+            nextResetTime = new Date(nextMs).toISOString();
+            timeUntilResetMs = Math.max(0, nextMs - nowMs);
+        } else {
+            nextResetTime = getNextAvailableAt(tzOrReq || tz);
+            timeUntilResetMs = Math.max(0, new Date(nextResetTime).getTime() - nowMs);
+        }
     }
 
-    // If quota is exhausted OR if user is unauthenticated and tag is already unlocked,
-    // latestQuote contains the quote unlocked today so the frontend directly displays it.
+    // Always expose formattedLatestQuote when a previous quote exists so "View Current Quote" never disappears
     let formattedLatestQuote = null;
-    if (latestRevealedQuote && (!canReveal || !authUserId)) {
+    if (latestRevealedQuote) {
         formattedLatestQuote = formatQuotePayload(latestRevealedQuote, latestSource, {
             isNewQuote: false,
-            isAlreadyUnlocked: true,
-            statusMessage: "Today's quote has already been unlocked. Come back tomorrow!",
+            isAlreadyUnlocked: dailyLimitReached,
+            statusMessage: dailyLimitReached
+                ? "Your next quote will be available in 24 hours."
+                : "Your current quote is still available to view.",
             giftInfo,
             giftDedication,
         });
     }
+
+    const needsCategorySelection = Boolean(!tag.defaultCategory && !tag.firstRevealCompleted && !latestRevealedQuote);
+    const availableCategories = (needsCategorySelection || isSubscriber)
+        ? await getActiveSelectableCategories()
+        : [];
 
     // Resolve preview category and audio
     let previewCategory = formattedLatestQuote?.category || "inspire";
@@ -498,6 +492,12 @@ const publicUnlock = async (tagCode, user = null, tzOrReq = null) => {
         giftOrderId: giftInfo?.orderId || giftDedication?.orderId || null,
         isClaimable: Boolean(giftInfo?.isClaimable && !isAlreadyOwned),
         giftDedication: giftDedication || null,
+        giftCeremonyPending,
+        giftOpenedAt: tag.giftOpenedAt || null,
+        needsCategorySelection,
+        defaultCategory: tag.defaultCategory || null,
+        availableCategories,
+        isSubscriber,
         isPersonalMessage: false,
         isAlreadyOwned,
         isOwner,
@@ -510,6 +510,12 @@ const publicUnlock = async (tagCode, user = null, tzOrReq = null) => {
         timeUntilResetMs,
         latestQuote: formattedLatestQuote,
         giftDedication: giftDedication || null,
+        giftCeremonyPending,
+        giftOpenedAt: tag.giftOpenedAt || null,
+        needsCategorySelection,
+        defaultCategory: tag.defaultCategory || null,
+        availableCategories,
+        isSubscriber,
         isAlreadyOwned,
         isOwner,
     };
@@ -595,60 +601,7 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
 
     const isAlreadyOwned = Boolean(tag.owner && (!user || tag.owner.toString() !== (user._id || user.id || user.userId)?.toString()));
     const isOwner = Boolean(user && tag.owner && tag.owner.toString() === (user._id || user.id || user.userId)?.toString());
-    const shouldShowDedicationAsMain = giftDedication && !hasViewedDedication && (!isTagClaimed || !isAlreadyOwned);
-
-    // Initial gift dedication scan (unclaimed or not yet viewed)
-    if (shouldShowDedicationAsMain) {
-        if (targetUserId && giftQuote?._id) {
-            try {
-                await syncReceivedQuoteForUser(targetUserId, giftQuote, "personal", tag, todayKey, tz);
-            } catch (err) {}
-        }
-        if (user?.userId) {
-            try {
-                await scanRepository.createScan({
-                    tag: tag._id,
-                    user: user.userId,
-                    quote: giftQuote?._id || null,
-                    category: giftQuote?.category || "gift",
-                    scanDateKey: todayKey,
-                    sourceType: "personal",
-                });
-            } catch (err) {}
-        }
-
-        const personalPayload = {
-            _id: giftQuote?._id || null,
-            quote: giftDedication.text,
-            text: giftDedication.text,
-            category: giftQuote?.category || "gift",
-            author: giftDedication.senderName,
-            description: null,
-            image: null,
-            theme: null,
-            editorData: null,
-            allowReuse: false,
-            isPersonalMessage: true,
-            isGift: true,
-            sourceType: "personal",
-            gift: giftInfo,
-            giftOrderId: giftInfo?.orderId || giftDedication.orderId || null,
-            isClaimable: Boolean(giftInfo?.isClaimable),
-            giftDedication,
-        };
-
-        return {
-            ...personalPayload,
-            canReveal: false,
-            remainingQuotesToday: 0,
-            dailyLimit: 1,
-            usedToday: 1,
-            latestQuote: personalPayload,
-            giftDedication,
-            isAlreadyOwned,
-            isOwner,
-        };
-    }
+    // Gift message is strictly separate from normal quote reveals (never consumes or replaces normal quote)
 
     // Resolve tier & limits (only authenticated users obtain subscriber quota)
     let isSubscriber = false;
@@ -670,42 +623,54 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
     }
     const dailyLimit = isSubscriber ? 3 : 1;
 
-    // Quota eligibility check with 24-hour window active quote recovery
+    // Quota eligibility check with rolling 24-hour window for Free physical tags
     let usedToday = 0;
     let existingActiveQuote = null;
+    let existingActiveAt = null;
     let existingSourceType = "scan";
+    const nowMs = Date.now();
 
-    const publicDailyScan = await scanRepository.getPublicDailyScan(tag._id, todayKey);
-    if (publicDailyScan?.quote && publicDailyScan.quote.isActive !== false) {
-        existingActiveQuote = publicDailyScan.quote;
-        existingSourceType = publicDailyScan.sourceType || "scan";
+    const lastTagScan = await scanRepository.getLastScan(tag._id);
+    if (lastTagScan?.quote && lastTagScan.quote.isActive !== false && !lastTagScan.quote.isPersonalGift) {
+        const scanAt = lastTagScan.createdAt ? new Date(lastTagScan.createdAt) : null;
+        if (scanAt && nowMs - scanAt.getTime() < ROLLING_24H_MS) {
+            existingActiveQuote = lastTagScan.quote;
+            existingActiveAt = scanAt;
+            existingSourceType = lastTagScan.sourceType || "scan";
+        }
     }
 
-    if (!existingActiveQuote) {
+    if (!existingActiveQuote && !isSubscriber) {
         try {
-            const recentReceived = await receivedQuoteRepository.getQuotesWithin24Hours(tag.owner || null, tag._id);
-            if (recentReceived && recentReceived.length > 0 && recentReceived[0]?.quote) {
-                existingActiveQuote = recentReceived[0].quote;
-                existingSourceType = recentReceived[0].source || "scan";
+            const recentReceived = await receivedQuoteRepository.getQuotesWithin24Hours(authUserId || tag.owner || null, tag._id);
+            if (recentReceived && recentReceived.length > 0 && recentReceived[0]?.quote && !recentReceived[0].quote.isPersonalGift) {
+                const recAt = recentReceived[0].receivedAt ? new Date(recentReceived[0].receivedAt) : new Date(recentReceived[0].createdAt);
+                if (recAt && nowMs - recAt.getTime() < ROLLING_24H_MS) {
+                    existingActiveQuote = recentReceived[0].quote;
+                    existingActiveAt = recAt;
+                    existingSourceType = recentReceived[0].source || "scan";
+                }
             }
         } catch (e) {}
     }
 
-    if (authUserId) {
+    if (isSubscriber && authUserId) {
         usedToday = await receivedQuoteRepository.countToday(authUserId, todayKey);
     } else {
         usedToday = existingActiveQuote ? 1 : 0;
     }
 
-    // If quota reached OR if unauthenticated user scans a tag already unlocked in 24-hour window
-    if (usedToday >= dailyLimit || (!authUserId && existingActiveQuote)) {
+    // If quota reached
+    if (usedToday >= dailyLimit) {
         if (existingActiveQuote) {
-            const nextResetTime = getNextAvailableAt(tzOrReq || req || tz);
-            const timeUntilResetMs = Math.max(0, new Date(nextResetTime).getTime() - Date.now());
+            const nextResetTime = (!isSubscriber && existingActiveAt)
+                ? new Date(existingActiveAt.getTime() + ROLLING_24H_MS).toISOString()
+                : getNextAvailableAt(tzOrReq || req || tz);
+            const timeUntilResetMs = Math.max(0, new Date(nextResetTime).getTime() - nowMs);
             const formatted = formatQuotePayload(existingActiveQuote, existingSourceType, {
                 isNewQuote: false,
                 isAlreadyUnlocked: true,
-                statusMessage: "Today's quote has already been unlocked. Come back tomorrow!",
+                statusMessage: "Your next quote will be available in 24 hours.",
                 giftInfo,
                 giftDedication,
             });
@@ -717,25 +682,77 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
                 dailyLimitReached: true,
                 nextResetTime,
                 timeUntilResetMs,
-                usedToday: 1,
+                usedToday,
                 latestQuote: formatted,
                 giftDedication: giftDedication || null,
+                defaultCategory: tag.defaultCategory || null,
+                isSubscriber,
                 isAlreadyOwned,
                 isOwner,
             };
         }
 
         const nextResetTime = getNextAvailableAt(tzOrReq || req || tz);
-        const timeUntilResetMs = Math.max(0, new Date(nextResetTime).getTime() - Date.now());
+        const timeUntilResetMs = Math.max(0, new Date(nextResetTime).getTime() - nowMs);
         const appErr = new AppError(
             httpStatus.TOO_MANY_REQUESTS,
-            "You've reached your daily quote limit. Come back tomorrow!",
+            "You've reached your reveal limit. Please check back later!",
             "DAILY_LIMIT_REACHED"
         );
         appErr.dailyLimitReached = true;
         appErr.nextResetTime = nextResetTime;
         appErr.timeUntilResetMs = timeUntilResetMs;
         throw appErr;
+    }
+
+    // BUG-W3-01: Atomic rolling 24h reveal slot reservation for Free physical tags
+    // Prevents concurrent reveal requests on the same tag from both succeeding.
+    let reservedFreeRevealAt = null;
+    const previousLastRevealedAt = tag.lastRevealedAt || null;
+    if (!isSubscriber) {
+        const cutoff = new Date(nowMs - ROLLING_24H_MS);
+        const reservedAt = new Date(nowMs);
+        const reservedTag = await Tag.findOneAndUpdate(
+            {
+                _id: tag._id,
+                $or: [
+                    { lastRevealedAt: null },
+                    { lastRevealedAt: { $exists: false } },
+                    { lastRevealedAt: { $lte: cutoff } },
+                ],
+            },
+            { $set: { lastRevealedAt: reservedAt } },
+            { new: true }
+        );
+
+        if (!reservedTag) {
+            const nextMs = (tag.lastRevealedAt ? new Date(tag.lastRevealedAt).getTime() : nowMs) + ROLLING_24H_MS;
+            const nextResetTime = new Date(nextMs).toISOString();
+            const timeUntilResetMs = Math.max(0, nextMs - nowMs);
+            const appErr = new AppError(
+                httpStatus.TOO_MANY_REQUESTS,
+                "Your next quote will be available after 24 hours.",
+                "DAILY_LIMIT_REACHED"
+            );
+            appErr.dailyLimitReached = true;
+            appErr.nextResetTime = nextResetTime;
+            appErr.timeUntilResetMs = timeUntilResetMs;
+            throw appErr;
+        }
+        reservedFreeRevealAt = reservedAt;
+        tag.lastRevealedAt = reservedAt;
+    }
+
+    // Persist first-scan category on Tag when selected on first reveal
+    const normalizedRequestedCategory =
+        typeof category === "string" && category.trim() ? category.trim().toLowerCase() : null;
+    const isFirstReveal = !tag.firstRevealCompleted;
+    let effectiveDefaultCategory = tag.defaultCategory || null;
+
+    if (!effectiveDefaultCategory && normalizedRequestedCategory && normalizedRequestedCategory !== "surprise-me") {
+        effectiveDefaultCategory = normalizedRequestedCategory;
+        await tagRepository.updateTag(tag._id, { defaultCategory: effectiveDefaultCategory });
+        tag.defaultCategory = effectiveDefaultCategory;
     }
 
     // Quote Selection: Priority 1 & 2: Active Quote Assignment (Tag > User)
@@ -755,15 +772,12 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
         }
     } catch (err) {}
 
-    // Avoid trapping user on static assignment if already received on prior calendar day
+    // Never let a personal gift dedication assignment replace the user's normal quote reveal
     let bypassedAssignedQuoteId = null;
     if (assignedQuote && (assignedQuote.isGift || assignedQuote.isPersonalGift)) {
-        // If this assignment is the personal gift dedication, ONLY bypass once user has viewed it
-        if (hasViewedDedication) {
-            bypassedAssignedQuoteId = assignedQuote._id;
-            assignedQuote = null;
-            assignmentSourceType = null;
-        }
+        bypassedAssignedQuoteId = assignedQuote._id;
+        assignedQuote = null;
+        assignmentSourceType = null;
     }
 
     if (assignedQuote && targetUserId) {
@@ -816,27 +830,56 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
             } catch (err) {}
         }
 
-        const matchFilter = { isActive: true, isPersonalGift: { $ne: true } };
-        if (!isSubscriber) {
-            matchFilter.category = { $in: [/^inspiration$/i, /^inspire$/i] };
-        }
-        if (excludeIds.length > 0) {
-            matchFilter._id = { $nin: excludeIds };
+        // Resolve target category filter:
+        // - Plus subscriber: requested category (or all active categories when "surprise-me" / omitted)
+        // - Free physical tag: tag.defaultCategory (persisted on first scan), fallback to inspiration/inspire for legacy tags
+        let targetCategoryFilter = null;
+        if (isSubscriber) {
+            if (normalizedRequestedCategory && normalizedRequestedCategory !== "surprise-me") {
+                targetCategoryFilter = normalizedRequestedCategory;
+            }
+        } else {
+            targetCategoryFilter = effectiveDefaultCategory
+                ? effectiveDefaultCategory
+                : ["inspiration", "inspire"];
         }
 
-        let randomQuotes = await Quote.aggregate([
-            { $match: matchFilter },
-            { $sample: { size: 1 } },
-        ]);
+        // Hero Quote on first reveal: prefer an active Hero quote in the chosen category, fallback to normal quote
+        let randomQuotes = [];
+        if (isFirstReveal) {
+            const heroQuote = await quoteRepository.getHeroQuoteByCategory(targetCategoryFilter, excludeIds);
+            if (heroQuote) {
+                randomQuotes = [heroQuote];
+            }
+        }
+
+        if (randomQuotes.length === 0) {
+            const matchFilter = { isActive: true, isPersonalGift: { $ne: true } };
+            if (targetCategoryFilter) {
+                matchFilter.category = Array.isArray(targetCategoryFilter)
+                    ? { $in: targetCategoryFilter.map((c) => new RegExp(`^${c}$`, "i")) }
+                    : { $regex: new RegExp(`^${targetCategoryFilter}$`, "i") };
+            }
+            if (excludeIds.length > 0) {
+                matchFilter._id = { $nin: excludeIds };
+            }
+
+            randomQuotes = await Quote.aggregate([
+                { $match: matchFilter },
+                { $sample: { size: 1 } },
+            ]);
+        }
 
         if (!randomQuotes || randomQuotes.length === 0) {
-            // If all quotes in database have been received, restart cycle (exclude only today's quotes)
+            // If all quotes in category have been received, restart cycle (exclude only today's quotes)
             const todayReceivedIds = targetUserId
                 ? (await ReceivedQuote.find({ user: targetUserId, dayKey: todayKey }).distinct("quote"))
                 : [];
             const cycleFilter = { isActive: true, isPersonalGift: { $ne: true } };
-            if (!isSubscriber) {
-                cycleFilter.category = { $in: [/^inspiration$/i, /^inspire$/i] };
+            if (targetCategoryFilter) {
+                cycleFilter.category = Array.isArray(targetCategoryFilter)
+                    ? { $in: targetCategoryFilter.map((c) => new RegExp(`^${c}$`, "i")) }
+                    : { $regex: new RegExp(`^${targetCategoryFilter}$`, "i") };
             }
             if (todayReceivedIds.length > 0) {
                 cycleFilter._id = { $nin: todayReceivedIds };
@@ -849,8 +892,10 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
 
         if (!randomQuotes || randomQuotes.length === 0) {
             const fallbackFilter = { isActive: true, isPersonalGift: { $ne: true } };
-            if (!isSubscriber) {
-                fallbackFilter.category = { $in: [/^inspiration$/i, /^inspire$/i] };
+            if (targetCategoryFilter) {
+                fallbackFilter.category = Array.isArray(targetCategoryFilter)
+                    ? { $in: targetCategoryFilter.map((c) => new RegExp(`^${c}$`, "i")) }
+                    : { $regex: new RegExp(`^${targetCategoryFilter}$`, "i") };
             }
             randomQuotes = await Quote.aggregate([
                 { $match: fallbackFilter },
@@ -858,7 +903,21 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
             ]);
         }
 
+        // Final fallback if chosen category has zero quotes at all
         if (!randomQuotes || randomQuotes.length === 0) {
+            randomQuotes = await Quote.aggregate([
+                { $match: { isActive: true, isPersonalGift: { $ne: true } } },
+                { $sample: { size: 1 } },
+            ]);
+        }
+
+        if (!randomQuotes || randomQuotes.length === 0) {
+            if (reservedFreeRevealAt) {
+                await Tag.updateOne(
+                    { _id: tag._id, lastRevealedAt: reservedFreeRevealAt },
+                    { $set: { lastRevealedAt: previousLastRevealedAt } }
+                ).catch(() => {});
+            }
             throw new AppError(
                 httpStatus.NOT_FOUND,
                 "No quote available for this QR code",
@@ -868,6 +927,12 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
 
         selectedQuote = randomQuotes[0];
         quoteSource = "random";
+    }
+
+    // Mark firstRevealCompleted on Tag after first reveal
+    if (!tag.firstRevealCompleted) {
+        await tagRepository.updateTag(tag._id, { firstRevealCompleted: true });
+        tag.firstRevealCompleted = true;
     }
 
     // Persist scan history & public scan
@@ -942,8 +1007,15 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
     let nextResetTime = null;
     let timeUntilResetMs = 0;
     if (dailyLimitReached) {
-        nextResetTime = getNextAvailableAt(tzOrReq || req || tz);
-        timeUntilResetMs = Math.max(0, new Date(nextResetTime).getTime() - Date.now());
+        if (!isSubscriber) {
+            // BUG-W3-02: Rolling 24-hour reset window for Free physical tags
+            const nextMs = Date.now() + ROLLING_24H_MS;
+            nextResetTime = new Date(nextMs).toISOString();
+            timeUntilResetMs = ROLLING_24H_MS;
+        } else {
+            nextResetTime = getNextAvailableAt(tzOrReq || req || tz);
+            timeUntilResetMs = Math.max(0, new Date(nextResetTime).getTime() - Date.now());
+        }
     }
 
     const formattedQuote = formatQuotePayload(selectedQuote, quoteSource, {
@@ -953,6 +1025,8 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
         giftInfo,
         giftDedication,
     });
+
+    const availableCategories = isSubscriber ? await getActiveSelectableCategories() : [];
 
     return {
         ...formattedQuote,
@@ -965,6 +1039,12 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
         usedToday: newUsedToday,
         latestQuote: formattedQuote,
         giftDedication: giftDedication || null,
+        giftCeremonyPending: false,
+        giftOpenedAt: tag.giftOpenedAt || null,
+        needsCategorySelection: false,
+        defaultCategory: tag.defaultCategory || null,
+        availableCategories,
+        isSubscriber,
         isAlreadyOwned,
         isOwner,
         streak: updatedStreak ? {
@@ -1021,6 +1101,7 @@ const unlockTag = async (tagCode, user, category, tz = null) => {
 export default {
     publicUnlock,
     revealQuote,
+    markGiftOpened,
     unlockTag,
     getAssignedQuote,
 };

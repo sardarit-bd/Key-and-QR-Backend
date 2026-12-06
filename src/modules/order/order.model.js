@@ -346,6 +346,21 @@ const orderSchema = new mongoose.Schema(
             default: null,
         },
 
+        idempotencyKey: {
+            type: String,
+            default: null,
+        },
+
+        idempotencyPayloadHash: {
+            type: String,
+            default: null,
+        },
+
+        stripeSessionIdempotencyKey: {
+            type: String,
+            default: null,
+        },
+
         // ============================================================
         // INVENTORY TRACKING
         // ============================================================
@@ -494,6 +509,15 @@ orderSchema.index({ "items.assignedTags": 1 });
 // Guest indexes
 orderSchema.index({ isGuestOrder: 1 });
 orderSchema.index({ "guestCustomer.email": 1 });
+
+// Checkout idempotency unique index (partial: only enforces uniqueness on non-null strings, backward-compatible with legacy orders)
+orderSchema.index(
+    { idempotencyKey: 1 },
+    {
+        unique: true,
+        partialFilterExpression: { idempotencyKey: { $type: "string" } },
+    }
+);
 
 // NEW: Virtuals
 orderSchema.virtual('hasMultipleItems').get(function() {
