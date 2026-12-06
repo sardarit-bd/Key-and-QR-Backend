@@ -378,8 +378,8 @@ const registerUser = async (payload, metadata = {}) => {
   // 6.5 Generate and send 6-digit email verification OTP (non-blocking — never logs raw OTP)
   let emailVerificationSent = false;
   try {
-    await sendEmailVerificationOtp(createdUser);
-    emailVerificationSent = true;
+    const otpResult = await sendEmailVerificationOtp(createdUser);
+    emailVerificationSent = Boolean(otpResult?.sent);
   } catch (otpErr) {
     logger.warn(`Could not dispatch verification OTP for user ${createdUser._id}: ${otpErr.message}`);
   }
@@ -1110,7 +1110,7 @@ const sendEmailVerificationOtp = async (user) => {
     emailVerificationLastSentAt: now,
   });
 
-  await sendEmail({
+  const emailResult = await sendEmail({
     to: user.email,
     subject: "Verify your MyInspireTag email address",
     html: emailVerificationOtpTemplate({
@@ -1121,8 +1121,13 @@ const sendEmailVerificationOtp = async (user) => {
     suppressLogBody: true,
   });
 
-  logger.info(`Email verification OTP dispatched for user ${user._id}`);
-  return { sent: true, expiresAt };
+  const delivered = !emailResult?.simulated;
+  if (delivered) {
+    logger.info(`Email verification OTP accepted by SMTP for user ${user._id}`);
+  } else {
+    logger.warn(`Email verification OTP was simulated (SMTP not configured) for user ${user._id}`);
+  }
+  return { sent: delivered, simulated: Boolean(emailResult?.simulated), expiresAt };
 };
 
 /**
