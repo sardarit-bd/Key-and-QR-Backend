@@ -18,6 +18,7 @@ const cartItemSchema = Joi.object({
     purchaseType: Joi.string().valid("self", "gift").default("self"),
     giftOption: Joi.string().valid("same", "different").default("same"),
     giftMessage: Joi.string().max(500).allow(null, ""),
+    giftSenderName: Joi.string().max(100).allow(null, ""),
     giftMessages: Joi.array().items(giftMessageEntryValidation).optional(),
 }).or("product", "productId"); // at least one of these must be present
 
@@ -34,6 +35,7 @@ const guestCheckoutSchema = Joi.object({
     purchaseType: Joi.string().valid("self", "gift").default("self"),
     giftOption: Joi.string().valid("same", "different").default("same"),
     giftMessage: Joi.string().max(500).allow(null, ""),
+    giftSenderName: Joi.string().max(100).allow(null, ""),
     giftMessages: Joi.array().items(giftMessageEntryValidation).optional(),
 
     // Nested shape (preferred)
@@ -142,6 +144,63 @@ export const validateCheckout = (req, res, next) => {
             message: "Validation failed",
             data: ['"productId" or "items" is required'],
         });
+    }
+
+    // Enforce USA-only domestic shipping
+    const rawCountry = value.shippingAddress?.country || value.country || null;
+    if (rawCountry) {
+        const normalizedCountry = rawCountry.toString().trim().toUpperCase();
+        const ALLOWED_US_VALUES = new Set(["US", "USA", "UNITED STATES", "UNITED STATES OF AMERICA"]);
+        if (!ALLOWED_US_VALUES.has(normalizedCountry)) {
+            return res.status(400).json({
+                success: false,
+                message: "Domestic shipping is currently available within the United States (USA) only.",
+                data: ['"shippingAddress.country" must be United States (US)'],
+            });
+        }
+        if (value.shippingAddress) {
+            value.shippingAddress.country = "US";
+        }
+        value.country = "US";
+    }
+
+    // Validate required gift message when purchasing as a gift (From / giftSenderName remains optional)
+    const giftItems = Array.isArray(value.items)
+        ? value.items.filter((i) => i.purchaseType === "gift")
+        : [];
+    const hasRootGift = value.purchaseType === "gift";
+    if (!value.orderId && (hasRootGift || giftItems.length > 0)) {
+        const hasValidRootMsg =
+            typeof value.giftMessage === "string" && value.giftMessage.trim().length > 0;
+        const hasValidRootMsgs =
+            Array.isArray(value.giftMessages) &&
+            value.giftMessages.length > 0 &&
+            value.giftMessages.every((m) => typeof m.message === "string" && m.message.trim().length > 0);
+
+        if (giftItems.length > 0) {
+            for (const gi of giftItems) {
+                const itemHasMsg =
+                    typeof gi.giftMessage === "string" && gi.giftMessage.trim().length > 0;
+                const itemHasMsgs =
+                    gi.giftOption === "different" &&
+                    Array.isArray(gi.giftMessages) &&
+                    gi.giftMessages.length > 0 &&
+                    gi.giftMessages.every((m) => typeof m.message === "string" && m.message.trim().length > 0);
+                if (!itemHasMsg && !itemHasMsgs && !hasValidRootMsg && !hasValidRootMsgs) {
+                    return res.status(400).json({
+                        success: false,
+                        message: "A gift message is required for gift orders.",
+                        data: ['"giftMessage" is required for gift items'],
+                    });
+                }
+            }
+        } else if (!hasValidRootMsg && !hasValidRootMsgs) {
+            return res.status(400).json({
+                success: false,
+                message: "A gift message is required for gift orders.",
+                data: ['"giftMessage" is required for gift orders'],
+            });
+        }
     }
 
     req.body = value;

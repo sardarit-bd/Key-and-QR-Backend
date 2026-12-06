@@ -858,13 +858,21 @@ const createManualOrder = async (payload) => {
   const subtotal = unitPrice * quantity;
   const grandTotal = subtotal;
 
+  const isGiftOrder = payload.purchaseType === "gift" || Boolean(payload.giftMessage && payload.giftMessage.trim());
+  const normalizedGiftMessage = isGiftOrder && typeof payload.giftMessage === "string" && payload.giftMessage.trim() !== ""
+    ? payload.giftMessage.trim()
+    : null;
+  const normalizedGiftSender = isGiftOrder && typeof payload.giftSenderName === "string" && payload.giftSenderName.trim() !== ""
+    ? payload.giftSenderName.trim()
+    : null;
+
   const items = [{
     product: product._id,
     quantity,
     unitPrice,
     subtotal,
-    purchaseType: "self",
-    giftMessage: null,
+    purchaseType: isGiftOrder ? "gift" : "self",
+    giftMessage: normalizedGiftMessage,
     assignedTags: [],
   }];
 
@@ -876,7 +884,7 @@ const createManualOrder = async (payload) => {
     city: payload.city,
     state: payload.state || "",
     postalCode: payload.postalCode,
-    country: payload.country,
+    country: payload.country || "US",
   };
 
   const guestCustomer = {
@@ -884,6 +892,11 @@ const createManualOrder = async (payload) => {
     email: payload.email,
     phone: payload.phone || null,
   };
+
+  const allowedSources = ["website", "etsy", "tiktok", "other", "manual"];
+  const normalizedSource = allowedSources.includes((payload.orderSource || "").toLowerCase())
+    ? payload.orderSource.toLowerCase()
+    : "manual";
 
   const orderData = {
     user: null,
@@ -893,14 +906,15 @@ const createManualOrder = async (payload) => {
     shippingCost: 0,
     discount: 0,
     grandTotal,
-    purchaseType: "self",
-    giftMessage: null,
-    giftMessageStatus: "none",
-    giftStatus: "none",
+    purchaseType: isGiftOrder ? "gift" : "self",
+    giftMessage: normalizedGiftMessage,
+    giftSenderName: normalizedGiftSender,
+    giftMessageStatus: isGiftOrder && normalizedGiftMessage ? "pending" : "none",
+    giftStatus: isGiftOrder ? "pending_claim" : "none",
     shippingAddress,
     isGuestOrder: true,
-    orderSource: payload.orderSource || "manual",
-    paymentStatus: "paid", // manual order is pre-paid
+    orderSource: normalizedSource,
+    paymentStatus: "paid", // manual/Etsy/TikTok order is pre-paid
     isStockDeducted: true,
     stockDeductedAt: new Date(),
     fulfillmentStatus: "pending",
@@ -913,6 +927,23 @@ const createManualOrder = async (payload) => {
   };
 
   const order = await orderRepository.createOrder(orderData);
+
+  // For paid manual/Etsy/TikTok gift orders, create PendingQuote so it enters Paid-Only Admin Gift Approval
+  if (isGiftOrder && normalizedGiftMessage) {
+    try {
+      await PendingQuote.create({
+        text: normalizedGiftMessage,
+        category: "other",
+        author: normalizedGiftSender || payload.fullName || null,
+        type: "gift",
+        order: order._id,
+        status: "pending",
+      });
+    } catch (pqErr) {
+      logger.error("Failed to create PendingQuote for manual/Etsy/TikTok gift order:", pqErr);
+    }
+  }
+
   return order;
 };
 
@@ -2748,7 +2779,7 @@ const approveGiftMessage = async (orderId, adminNote = null) => {
         }
 
         await QuoteAssignment.findOneAndUpdate(
-          { tag: tagId, assignmentType: "tag" },
+          { quote: specificQuote._id, tag: tagId, assignmentType: "tag" },
           {
             quote: specificQuote._id,
             tag: tagId,
@@ -2768,7 +2799,7 @@ const approveGiftMessage = async (orderId, adminNote = null) => {
       for (const tagId of allTags) {
         await Tag.findByIdAndUpdate(tagId, { personalMessage: giftMsg, assignedOrderId: order._id });
         await QuoteAssignment.findOneAndUpdate(
-          { tag: tagId, assignmentType: "tag" },
+          { quote: quote._id, tag: tagId, assignmentType: "tag" },
           {
             quote: quote._id,
             tag: tagId,
@@ -2822,6 +2853,14 @@ const rejectGiftMessage = async (orderId, adminNote = null) => {
 
   if (!order) {
     throw new AppError(404, "Order not found");
+  }
+
+  if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) {
+    throw new AppError(
+      400,
+      "Cannot reject gift message for an unpaid, pending, or failed-payment order",
+      "UNPAID_GIFT_ORDER"
+    );
   }
 
   if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) {

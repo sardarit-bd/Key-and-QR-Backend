@@ -48,8 +48,8 @@ const getRecentlyRevealedQuoteIds = async (tagId, userId, sinceDate) => {
     user: userId || null,
     quote: { $ne: null },
     $or: [
-      { revealedAt: { $gte: sinceDate } },
-      { createdAt: { $gte: sinceDate } },
+      { revealedAt: { $gt: sinceDate } },
+      { createdAt: { $gt: sinceDate } },
     ],
   };
 
@@ -152,7 +152,7 @@ const getUserScanHistory = async ({
     ScanHistory.find(filter)
       .populate("tag", "tagCode")
       .populate("quote", "text category author description image theme editorData renderedImages")
-      .sort({ createdAt: sortDir })
+      .sort({ revealedAt: sortDir, createdAt: sortDir })
       .skip(skip)
       .limit(limit),
     ScanHistory.countDocuments(filter),

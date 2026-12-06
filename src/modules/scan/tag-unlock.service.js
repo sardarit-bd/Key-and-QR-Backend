@@ -27,7 +27,13 @@ const ROLLING_24H_MS = 24 * 60 * 60 * 1000;
  */
 const getSixMonthsAgoDate = (referenceDate = new Date()) => {
     const cutoff = new Date(referenceDate);
-    cutoff.setMonth(cutoff.getMonth() - 6);
+    const originalDay = cutoff.getUTCDate();
+    cutoff.setUTCDate(1);
+    cutoff.setUTCMonth(cutoff.getUTCMonth() - 6);
+    const lastDayOfMonth = new Date(
+        Date.UTC(cutoff.getUTCFullYear(), cutoff.getUTCMonth() + 1, 0)
+    ).getUTCDate();
+    cutoff.setUTCDate(Math.min(originalDay, lastDayOfMonth));
     return cutoff;
 };
 
@@ -97,7 +103,7 @@ const syncReceivedQuoteForUser = async (targetUserId, quoteDoc, quoteSource, tag
                 order: quoteDoc.order || tag?.assignedOrderId || null,
                 category: categoryDoc?._id || null,
                 categorySlug: categoryDoc?.slug || (quoteDoc.category ? quoteDoc.category.toString().toLowerCase() : "inspire"),
-                receivedAt: new Date(),
+                receivedAt: revealedAt,
                 source: quoteSource === "personal" ? "personal" : "scan",
                 dayKey: todayKey,
                 isRead: true,
@@ -822,7 +828,7 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
             const recentTagReceivedIds = await ReceivedQuote.find({
                 user: targetUserId,
                 "metadata.tagId": tag._id,
-                receivedAt: { $gte: sixMonthsAgo },
+                receivedAt: { $gt: sixMonthsAgo },
             }).distinct("quote");
             if (Array.isArray(recentTagReceivedIds)) {
                 for (const rid of recentTagReceivedIds) addRecentQuoteId(rid);
@@ -1038,7 +1044,7 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
                 quote: selectedQuote._id,
                 category: categoryDoc?._id || null,
                 categorySlug: categoryDoc?.slug || (selectedQuote.category ? selectedQuote.category.toString().toLowerCase() : "inspire"),
-                receivedAt: new Date(),
+                receivedAt: revealedAt,
                 source: "scan",
                 dayKey: todayKey,
                 isRead: true,

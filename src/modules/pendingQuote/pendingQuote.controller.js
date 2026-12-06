@@ -27,14 +27,23 @@ const getSubmissionStatus = catchAsync(async (req, res) => {
   });
 });
 
-// Admin gets all pending quotes
+// Admin gets all pending quotes (optionally filtered by type: "community" | "gift" and orderSource)
 const getPendingQuotes = catchAsync(async (req, res) => {
   const page = parseInt(req.query.page) || 1;
   const limit = parseInt(req.query.limit) || 10;
   const search = req.query.search || "";
   const status = req.query.status || "";
+  const type = req.query.type || "";
+  const orderSource = req.query.orderSource || "";
 
-  const result = await pendingQuoteService.getPendingQuotes(page, limit, search, status);
+  const result = await pendingQuoteService.getPendingQuotes(
+    page,
+    limit,
+    search,
+    status,
+    type,
+    orderSource
+  );
   
   sendResponse(res, {
     statusCode: httpStatus.OK,
@@ -42,6 +51,19 @@ const getPendingQuotes = catchAsync(async (req, res) => {
     message: "Pending quotes fetched successfully",
     meta: result.meta,
     data: result.data,
+  });
+});
+
+// Admin assigns an approved paid gift message to a specific physical QR tag
+const assignGiftToTag = catchAsync(async (req, res) => {
+  const { tagId, tagCode } = req.body || {};
+  const result = await pendingQuoteService.assignGiftToTag(req.params.id, { tagId, tagCode });
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Gift message assigned to physical QR tag successfully",
+    data: result,
   });
 });
 
@@ -117,6 +139,7 @@ export default {
   getPendingQuotes,
   approveQuote,
   rejectQuote,
+  assignGiftToTag,
   deletePendingQuote,
   getMyQuotes,
 };
