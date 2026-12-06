@@ -82,11 +82,7 @@ const destroyCloudinaryAudio = async (publicId, resourceType = "video") => {
   });
 };
 
-/**
- * Count how many Quote documents currently reference this MusicAsset
- * (supports both future Quote.musicAsset ObjectId ref and embedded editorData references).
- */
-const countReferencingQuotes = async (asset) => {
+const buildQuoteReferenceFilter = (asset) => {
   const conditions = [
     { musicAssetIds: asset._id },
     { "editorData.desktop.elements.audioData.musicAssetId": asset._id.toString() },
@@ -102,7 +98,77 @@ const countReferencingQuotes = async (asset) => {
     );
   }
 
-  return Quote.countDocuments({ $or: conditions });
+  return { $or: conditions };
+};
+
+/**
+ * Count how many Quote documents currently reference this MusicAsset
+ * (supports both Quote.musicAssetIds ObjectId array and embedded editorData references).
+ */
+const countReferencingQuotes = async (asset) => {
+  return Quote.countDocuments(buildQuoteReferenceFilter(asset));
+};
+
+/**
+ * Return paginated lightweight Quote summaries referencing a MusicAsset.
+ * Never returns full editorData documents.
+ */
+const getMusicUsage = async (id, { page = 1, limit = 10 } = {}) => {
+  validateObjectId(id);
+  const asset = await musicRepository.findById(id);
+  if (!asset) {
+    throw new AppError(httpStatus.NOT_FOUND, "Music asset not found");
+  }
+
+  const safePage = Math.max(1, parseInt(page, 10) || 1);
+  const safeLimit = Math.min(50, Math.max(1, parseInt(limit, 10) || 10));
+  const skip = (safePage - 1) * safeLimit;
+
+  const filter = buildQuoteReferenceFilter(asset);
+  const [quotes, total] = await Promise.all([
+    Quote.find(filter)
+      .select("_id text author category isActive updatedAt createdAt")
+      .sort({ updatedAt: -1 })
+      .skip(skip)
+      .limit(safeLimit)
+      .lean(),
+    Quote.countDocuments(filter),
+  ]);
+
+  const formattedQuotes = quotes.map((q) => {
+    const rawText = (q.text || "").trim();
+    const label = rawText
+      ? rawText.length > 90
+        ? `${rawText.slice(0, 90)}...`
+        : rawText
+      : "Visual Quote";
+    return {
+      _id: q._id,
+      label,
+      author: q.author || "InspireTag",
+      category: q.category || null,
+      isActive: q.isActive !== false,
+      updatedAt: q.updatedAt || q.createdAt || null,
+    };
+  });
+
+  return {
+    meta: {
+      page: safePage,
+      limit: safeLimit,
+      total,
+      totalPages: Math.ceil(total / safeLimit) || 1,
+    },
+    data: {
+      asset: {
+        _id: asset._id,
+        title: asset.title,
+        status: asset.status,
+        usageCount: asset.usageCount || 0,
+      },
+      quotes: formattedQuotes,
+    },
+  };
 };
 
 /**
@@ -344,6 +410,7 @@ export default {
   uploadMusic,
   getAllMusic,
   getMusicById,
+  getMusicUsage,
   updateMusic,
   toggleArchiveMusic,
   deleteMusic,

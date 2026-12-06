@@ -65,17 +65,18 @@ const extractMusicAssetIdsFromEditorData = (editorData) => {
 };
 
 /**
- * Validate all extracted MusicAsset IDs exist in MongoDB and backfill missing
- * audioData.source from MusicAsset.url while preserving all existing audioData fields.
+ * Validate all extracted MusicAsset IDs exist in MongoDB, prevent newly assigning
+ * archived assets (while preserving archived assets already referenced by an existing Quote),
+ * and backfill missing audioData.source from MusicAsset.url while preserving all existing fields.
  */
-const validateAndResolveMusicAssets = async (editorData) => {
+const validateAndResolveMusicAssets = async (editorData, existingMusicAssetIds = []) => {
   const uniqueIdStrings = extractMusicAssetIdsFromEditorData(editorData);
   if (uniqueIdStrings.length === 0) {
     return [];
   }
 
   const foundAssets = await MusicAsset.find({ _id: { $in: uniqueIdStrings } })
-    .select("_id url title")
+    .select("_id url title status")
     .lean();
 
   if (foundAssets.length !== uniqueIdStrings.length) {
@@ -85,6 +86,19 @@ const validateAndResolveMusicAssets = async (editorData) => {
       httpStatus.BAD_REQUEST,
       `Referenced music asset(s) not found: ${missing.join(", ")}`
     );
+  }
+
+  const existingSet = new Set(
+    (existingMusicAssetIds || []).filter(Boolean).map((id) => id.toString())
+  );
+
+  for (const asset of foundAssets) {
+    if (asset.status === "archived" && !existingSet.has(asset._id.toString())) {
+      throw new AppError(
+        httpStatus.BAD_REQUEST,
+        `Archived music asset "${asset.title}" cannot be assigned to new quotes`
+      );
+    }
   }
 
   const assetMap = new Map(foundAssets.map((a) => [a._id.toString(), a]));
@@ -338,16 +352,19 @@ const updateQuote = async (id, payload, imageFile) => {
     console.log("✅ Image removed from quote");
   }
 
+  const previousMusicAssetIds = Array.isArray(existingQuote.musicAssetIds)
+    ? existingQuote.musicAssetIds.map((mId) => mId.toString())
+    : [];
+
   // Validate referenced MusicAssets if editorData is included in update payload
   const hasEditorDataUpdate = Object.prototype.hasOwnProperty.call(payload, "editorData");
   let nextMusicAssetIds = null;
   if (hasEditorDataUpdate) {
-    nextMusicAssetIds = await validateAndResolveMusicAssets(payload.editorData);
+    nextMusicAssetIds = await validateAndResolveMusicAssets(
+      payload.editorData,
+      previousMusicAssetIds
+    );
   }
-
-  const previousMusicAssetIds = Array.isArray(existingQuote.musicAssetIds)
-    ? existingQuote.musicAssetIds.map((mId) => mId.toString())
-    : [];
 
   // Clean up payload - allow empty strings for text and author, remove undefined
   const cleanedPayload = {};

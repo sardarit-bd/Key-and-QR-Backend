@@ -24,6 +24,7 @@ router.post(
 );
 
 router.get("/", musicController.getAllMusic);
+router.get("/:id/usage", musicController.getMusicUsage);
 router.get("/:id", musicController.getMusicById);
 
 router.patch(

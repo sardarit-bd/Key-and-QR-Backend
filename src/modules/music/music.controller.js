@@ -46,6 +46,18 @@ const getMusicById = catchAsync(async (req, res) => {
   });
 });
 
+const getMusicUsage = catchAsync(async (req, res) => {
+  const result = await musicService.getMusicUsage(req.params.id, req.query);
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Music usage details retrieved successfully",
+    meta: result.meta,
+    data: result.data,
+  });
+});
+
 const updateMusic = catchAsync(async (req, res) => {
   const result = await musicService.updateMusic(req.params.id, req.body);
 
@@ -89,6 +101,7 @@ export default {
   uploadMusic,
   getAllMusic,
   getMusicById,
+  getMusicUsage,
   updateMusic,
   toggleArchiveMusic,
   deleteMusic,
