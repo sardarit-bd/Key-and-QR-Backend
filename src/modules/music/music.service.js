@@ -12,6 +12,9 @@ const MAX_AUDIO_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
 const ALLOWED_AUDIO_EXTENSIONS = new Set([".mp3", ".wav", ".aac", ".m4a", ".ogg", ".flac"]);
 const MUSIC_CLOUDINARY_FOLDER = "music-library";
 
+// In-flight SHA-256 deduplication map: prevents concurrent identical uploads from hitting Cloudinary twice
+const inFlightUploadsByHash = new Map();
+
 const validateObjectId = (id) => {
   if (!id || !mongoose.Types.ObjectId.isValid(id)) {
     throw new AppError(httpStatus.BAD_REQUEST, "Invalid music asset ID");
@@ -123,78 +126,99 @@ const uploadMusic = async ({ file, body = {}, userId }) => {
     };
   }
 
-  // 2. Upload to Cloudinary under dedicated music-library folder
-  let uploaded;
-  try {
-    uploaded = await uploadBufferToCloudinary(file.buffer, file.originalname);
-  } catch (cloudErr) {
-    logger.error(`[MusicLibrary] Cloudinary upload failed: ${cloudErr.message}`);
-    throw new AppError(
-      502,
-      "Failed to upload audio file to cloud storage. Please try again."
-    );
+  // 1.5 Concurrent identical-file guard: await in-flight upload with the same SHA-256
+  if (inFlightUploadsByHash.has(fileHash)) {
+    const firstResult = await inFlightUploadsByHash.get(fileHash);
+    logger.info(`[MusicLibrary] Concurrent duplicate upload coalesced (asset ${firstResult.asset?._id})`);
+    return {
+      asset: firstResult.asset,
+      duplicate: true,
+    };
   }
 
-  const defaultTitle = path.basename(file.originalname || "Untitled Track", path.extname(file.originalname || "")).trim() || "Untitled Track";
-  const title = body.title && String(body.title).trim() ? String(body.title).trim() : defaultTitle;
-  const category = body.category && String(body.category).trim() ? String(body.category).trim() : null;
-
-  const durationSec =
-    typeof uploaded.duration === "number" && Number.isFinite(uploaded.duration) && uploaded.duration >= 0
-      ? Math.round(uploaded.duration * 100) / 100
-      : null;
-
-  // 3. Persist metadata in MongoDB; clean up Cloudinary on any DB failure
-  try {
-    const created = await musicRepository.create({
-      title,
-      category,
-      url: uploaded.secure_url,
-      publicId: uploaded.public_id,
-      storageProvider: "cloudinary",
-      resourceType: uploaded.resource_type || "video",
-      fileHash,
-      originalName: file.originalname || `${title}.${ext}`,
-      mimeType,
-      format: uploaded.format || ext || null,
-      fileSize,
-      durationSec,
-      status: "active",
-      usageCount: 0,
-      uploadedBy: userId,
-    });
-
-    const populated = (await musicRepository.findById(created._id)) || created;
-    logger.info(`[MusicLibrary] Uploaded new MusicAsset ${created._id}`);
-    return {
-      asset: populated,
-      duplicate: false,
-    };
-  } catch (dbErr) {
-    // Clean up orphaned Cloudinary file immediately
+  const uploadPromise = (async () => {
+    // 2. Upload to Cloudinary under dedicated music-library folder
+    let uploaded;
     try {
-      await destroyCloudinaryAudio(uploaded.public_id, uploaded.resource_type || "video");
-      logger.warn(`[MusicLibrary] Cleaned up Cloudinary asset ${uploaded.public_id} after DB error`);
-    } catch (cleanupErr) {
-      logger.error(`[MusicLibrary] Failed to clean up Cloudinary asset ${uploaded.public_id}: ${cleanupErr.message}`);
+      uploaded = await uploadBufferToCloudinary(file.buffer, file.originalname);
+    } catch (cloudErr) {
+      logger.error(`[MusicLibrary] Cloudinary upload failed: ${cloudErr.message}`);
+      throw new AppError(
+        502,
+        "Failed to upload audio file to cloud storage. Please try again."
+      );
     }
 
-    // Handle concurrent duplicate upload race (E11000 on fileHash)
-    if (dbErr?.code === 11000 && dbErr?.keyPattern?.fileHash) {
-      const racedExisting = await musicRepository.findByHash(fileHash);
-      if (racedExisting) {
-        return {
-          asset: racedExisting,
-          duplicate: true,
-        };
+    const defaultTitle =
+      path.basename(file.originalname || "Untitled Track", path.extname(file.originalname || "")).trim() ||
+      "Untitled Track";
+    const title = body.title && String(body.title).trim() ? String(body.title).trim() : defaultTitle;
+    const category = body.category && String(body.category).trim() ? String(body.category).trim() : null;
+
+    const durationSec =
+      typeof uploaded.duration === "number" && Number.isFinite(uploaded.duration) && uploaded.duration >= 0
+        ? Math.round(uploaded.duration * 100) / 100
+        : null;
+
+    // 3. Persist metadata in MongoDB; clean up Cloudinary on any DB failure
+    try {
+      const created = await musicRepository.create({
+        title,
+        category,
+        url: uploaded.secure_url,
+        publicId: uploaded.public_id,
+        storageProvider: "cloudinary",
+        resourceType: uploaded.resource_type || "video",
+        fileHash,
+        originalName: file.originalname || `${title}.${ext}`,
+        mimeType,
+        format: uploaded.format || ext || null,
+        fileSize,
+        durationSec,
+        status: "active",
+        usageCount: 0,
+        uploadedBy: userId,
+      });
+
+      const populated = (await musicRepository.findById(created._id)) || created;
+      logger.info(`[MusicLibrary] Uploaded new MusicAsset ${created._id}`);
+      return {
+        asset: populated,
+        duplicate: false,
+      };
+    } catch (dbErr) {
+      // Clean up orphaned Cloudinary file immediately
+      try {
+        await destroyCloudinaryAudio(uploaded.public_id, uploaded.resource_type || "video");
+        logger.warn(`[MusicLibrary] Cleaned up Cloudinary asset ${uploaded.public_id} after DB error`);
+      } catch (cleanupErr) {
+        logger.error(`[MusicLibrary] Failed to clean up Cloudinary asset ${uploaded.public_id}: ${cleanupErr.message}`);
       }
-    }
 
-    logger.error(`[MusicLibrary] Database persistence failed: ${dbErr.message}`);
-    throw new AppError(
-      httpStatus.INTERNAL_SERVER_ERROR,
-      "Failed to save music metadata. The uploaded file was rolled back."
-    );
+      // Handle concurrent duplicate upload race (E11000 on fileHash)
+      if (dbErr?.code === 11000 && dbErr?.keyPattern?.fileHash) {
+        const racedExisting = await musicRepository.findByHash(fileHash);
+        if (racedExisting) {
+          return {
+            asset: racedExisting,
+            duplicate: true,
+          };
+        }
+      }
+
+      logger.error(`[MusicLibrary] Database persistence failed: ${dbErr.message}`);
+      throw new AppError(
+        httpStatus.INTERNAL_SERVER_ERROR,
+        "Failed to save music metadata. The uploaded file was rolled back."
+      );
+    }
+  })();
+
+  inFlightUploadsByHash.set(fileHash, uploadPromise);
+  try {
+    return await uploadPromise;
+  } finally {
+    inFlightUploadsByHash.delete(fileHash);
   }
 };
 
