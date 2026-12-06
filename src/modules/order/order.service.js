@@ -990,9 +990,13 @@ const createCheckoutSession = async (orderId, idempotencyKey = null) => {
     metadata.isGuestOrder = "true";
   }
 
-  const customerEmail = order.isGuestOrder
-    ? order.guestCustomer?.email
-    : order.user?.email;
+  const rawEmail = order.isGuestOrder
+    ? (order.guestCustomer?.email || order.shippingAddress?.email || null)
+    : (order.user?.email || order.shippingAddress?.email || null);
+  const customerEmail =
+    typeof rawEmail === "string" && rawEmail.trim().length > 0
+      ? rawEmail.trim()
+      : undefined;
 
   // ✅ Generate guest access token for guest orders
   let guestAccessToken = null;
@@ -1025,19 +1029,24 @@ const createCheckoutSession = async (orderId, idempotencyKey = null) => {
   }
 
   // ✅ Create Stripe session with config values
-  const session = await stripe.checkout.sessions.create(
-    {
-      payment_method_types: PAYMENT_CONFIG.getPaymentMethodTypes(),
-      mode: PAYMENT_CONFIG.stripe.mode,
-      customer_email: customerEmail,
-      line_items: lineItems,
-      success_url: successUrl,
-      cancel_url: cancelUrl,
+  // Prefill customer_email only when already known; otherwise Stripe Hosted Checkout collects it directly
+  const sessionParams = {
+    payment_method_types: PAYMENT_CONFIG.getPaymentMethodTypes(),
+    mode: PAYMENT_CONFIG.stripe.mode,
+    line_items: lineItems,
+    success_url: successUrl,
+    cancel_url: cancelUrl,
+    metadata: metadata,
+    payment_intent_data: {
       metadata: metadata,
-      payment_intent_data: {
-        metadata: metadata,
-      },
     },
+  };
+  if (customerEmail) {
+    sessionParams.customer_email = customerEmail;
+  }
+
+  const session = await stripe.checkout.sessions.create(
+    sessionParams,
     { idempotencyKey: sessionIdempotencyKey }
   );
 
@@ -1047,16 +1056,107 @@ const createCheckoutSession = async (orderId, idempotencyKey = null) => {
 };
 
 /**
+ * Validated payment status transitions.
+ * Rule: A paid order can NEVER be downgraded to pending/processing/failed/cancelled.
+ */
+const PROTECTED_PAID_STATUSES = [
+  PAYMENT_STATUS.SUCCEEDED,
+  PAYMENT_STATUS.REFUNDED,
+  PAYMENT_STATUS.PARTIAL_REFUNDED,
+];
+
+const canTransitionPaymentStatus = (fromStatus, toStatus) => {
+  if (!toStatus || fromStatus === toStatus) return false;
+  if (fromStatus === PAYMENT_STATUS.SUCCEEDED) {
+    return (
+      toStatus === PAYMENT_STATUS.REFUNDED ||
+      toStatus === PAYMENT_STATUS.PARTIAL_REFUNDED
+    );
+  }
+  if (
+    fromStatus === PAYMENT_STATUS.REFUNDED ||
+    fromStatus === PAYMENT_STATUS.PARTIAL_REFUNDED
+  ) {
+    return toStatus === PAYMENT_STATUS.REFUNDED;
+  }
+  return true;
+};
+
+/**
+ * Safely transition an Order's paymentStatus with atomic guard against
+ * downgrading paid/refunded orders due to out-of-order or duplicate webhooks.
+ */
+const recordPaymentStatusTransition = async (
+  orderId,
+  targetStatus,
+  {
+    source = "system",
+    eventId = null,
+    stripeSessionId = null,
+    stripePaymentIntentId = null,
+    note = null,
+  } = {}
+) => {
+  const order = await Order.findById(orderId);
+  if (!order) return null;
+
+  if (!canTransitionPaymentStatus(order.paymentStatus, targetStatus)) {
+    return order;
+  }
+
+  const filter = { _id: orderId };
+  // Never downgrade paid or refunded orders when transitioning to non-refund states
+  if (
+    targetStatus !== PAYMENT_STATUS.REFUNDED &&
+    targetStatus !== PAYMENT_STATUS.PARTIAL_REFUNDED
+  ) {
+    filter.paymentStatus = { $nin: PROTECTED_PAID_STATUSES };
+  }
+
+  const setPayload = { paymentStatus: targetStatus };
+  if (stripeSessionId && !order.stripeSessionId) {
+    setPayload.stripeSessionId = stripeSessionId;
+  }
+  if (stripePaymentIntentId && !order.stripePaymentIntentId) {
+    setPayload.stripePaymentIntentId = stripePaymentIntentId;
+  }
+
+  const auditEntry = {
+    fromStatus: order.paymentStatus,
+    toStatus: targetStatus,
+    source,
+    eventId,
+    stripeSessionId: stripeSessionId || order.stripeSessionId || null,
+    stripePaymentIntentId: stripePaymentIntentId || order.stripePaymentIntentId || null,
+    note,
+    at: new Date(),
+  };
+
+  const updated = await Order.findOneAndUpdate(
+    filter,
+    {
+      $set: setPayload,
+      $push: { paymentAuditLog: auditEntry },
+    },
+    { new: true }
+  );
+
+  return updated || order;
+};
+
+/**
  * Confirm Payment & Assign Tags
  *
- * Called by the Stripe webhook handler AFTER webhook-level idempotency.
- * Assumes the event has already been claimed by the webhook route.
+ * Called by the Stripe webhook handler AFTER webhook-level idempotency,
+ * or by authoritative Stripe reconciliation.
  * Uses MongoDB withTransaction for full atomicity:
- *   - Tag assignment and order update commit together or roll back together.
+ *   - Amount/currency verification, tag assignment, and order update commit together.
  */
 const confirmPaymentAndAssignTag = async (
   orderId,
   paymentIntentId,
+  stripeCustomerEmail = null,
+  verification = null,
 ) => {
   const session = await mongoose.startSession();
 
@@ -1066,6 +1166,69 @@ const confirmPaymentAndAssignTag = async (
       const order = await Order.findById(orderId).session(session);
       if (!order) {
         throw new AppError(httpStatus.NOT_FOUND, "Order not found");
+      }
+
+      // ✅ 1.5 FINANCIAL CONSISTENCY CHECK: Verify Stripe amount & currency against stored Order
+      if (verification && typeof verification === "object") {
+        const expectedAmountCents = Math.round(Number(order.grandTotal || 0) * 100);
+        const expectedCurrency = (PAYMENT_CONFIG.getCurrency?.() || "usd").toLowerCase();
+
+        if (
+          typeof verification.amountTotalCents === "number" &&
+          expectedAmountCents > 0 &&
+          verification.amountTotalCents !== expectedAmountCents
+        ) {
+          await Order.updateOne(
+            { _id: orderId },
+            {
+              $push: {
+                paymentAuditLog: {
+                  fromStatus: order.paymentStatus,
+                  toStatus: order.paymentStatus,
+                  source: verification.source || "verification",
+                  eventId: verification.eventId || null,
+                  stripePaymentIntentId: paymentIntentId || null,
+                  note: `Amount mismatch: expected ${expectedAmountCents} cents, Stripe reported ${verification.amountTotalCents} cents`,
+                  at: new Date(),
+                },
+              },
+            },
+            { session }
+          );
+          throw new AppError(
+            httpStatus.BAD_REQUEST,
+            "Stripe payment amount does not match order total",
+            "PAYMENT_AMOUNT_MISMATCH"
+          );
+        }
+
+        if (
+          verification.currency &&
+          verification.currency.toString().toLowerCase() !== expectedCurrency
+        ) {
+          await Order.updateOne(
+            { _id: orderId },
+            {
+              $push: {
+                paymentAuditLog: {
+                  fromStatus: order.paymentStatus,
+                  toStatus: order.paymentStatus,
+                  source: verification.source || "verification",
+                  eventId: verification.eventId || null,
+                  stripePaymentIntentId: paymentIntentId || null,
+                  note: `Currency mismatch: expected ${expectedCurrency}, Stripe reported ${verification.currency}`,
+                  at: new Date(),
+                },
+              },
+            },
+            { session }
+          );
+          throw new AppError(
+            httpStatus.BAD_REQUEST,
+            "Stripe payment currency does not match order currency",
+            "PAYMENT_CURRENCY_MISMATCH"
+          );
+        }
       }
 
       // ✅ 2. ALREADY PAID — idempotent
@@ -1251,6 +1414,20 @@ const confirmPaymentAndAssignTag = async (
         updateData.giftStatus = order.giftStatus === "claimed" ? "claimed" : "pending_claim";
       }
 
+      // Persist email collected by Stripe Hosted Checkout onto the Order for confirmation & gift communication
+      const normalizedStripeEmail =
+        typeof stripeCustomerEmail === "string" && stripeCustomerEmail.trim().length > 0
+          ? stripeCustomerEmail.trim().toLowerCase()
+          : null;
+      if (normalizedStripeEmail) {
+        if (!order.shippingAddress?.email) {
+          updateData["shippingAddress.email"] = normalizedStripeEmail;
+        }
+        if (order.isGuestOrder && !order.guestCustomer?.email) {
+          updateData["guestCustomer.email"] = normalizedStripeEmail;
+        }
+      }
+
       if (assignedTags.length > 0) {
         updateData.assignedTag = assignedTags[0];
         updateData.assignedTags = assignedTags.map((tagId) => ({
@@ -1259,6 +1436,19 @@ const confirmPaymentAndAssignTag = async (
           assignedBy: "auto",
         }));
       }
+
+      updateData.$push = {
+        paymentAuditLog: {
+          fromStatus: order.paymentStatus,
+          toStatus: PAYMENT_STATUS.SUCCEEDED,
+          source: verification?.source || "stripe_confirmation",
+          eventId: verification?.eventId || null,
+          stripeSessionId: verification?.sessionId || order.stripeSessionId || null,
+          stripePaymentIntentId: paymentIntentId || null,
+          note: "Payment confirmed via Stripe",
+          at: new Date(),
+        },
+      };
 
       // ✅ 8. UPDATE ORDER (inside transaction — same session)
       const updatedOrder = await orderRepository.updateOrder(
@@ -3218,6 +3408,8 @@ export default {
   createCheckoutSession,
   createManualOrder,
   confirmPaymentAndAssignTag,
+  recordPaymentStatusTransition,
+  canTransitionPaymentStatus,
   claimGiftOrder,
   getOrderById,
   getUserOrders,

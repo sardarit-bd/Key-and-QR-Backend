@@ -147,7 +147,9 @@ const getPaymentStatus = catchAsync(async (req, res) => {
     // Enforce strict authorization (Admin, Authenticated Owner, or Guest with signed token)
     authorizeOrderAccess(order, req);
 
-    const result = await paymentService.verifyPaymentStatus(orderId);
+    const result = await paymentService.verifyPaymentStatus(orderId, {
+        source: "customer_status_check",
+    });
 
     // SEC-03: Return strictly minimal status data, NEVER full order document or PII
     sendResponse(res, {
@@ -158,6 +160,7 @@ const getPaymentStatus = catchAsync(async (req, res) => {
             orderId: order._id,
             paymentStatus: result.status,
             verified: Boolean(result.verified),
+            canRetry: Boolean(result.canRetry),
         },
     });
 });

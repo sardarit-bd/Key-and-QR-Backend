@@ -8,34 +8,100 @@ import Order from "../order/order.model.js";
 import logger from "../../utils/logger.js";
 
 /**
- * Payment Service - Handles all payment-related operations
+ * Payment Service — Authoritative Stripe Lifecycle, Duplicate Prevention & Reconciliation
  */
 class PaymentService {
     /**
-     * Create Stripe Checkout Session
+     * Create or safely reuse a Stripe Checkout Session for an Order.
+     *
+     * Duplicate Payment Prevention:
+     * 1. Never allows creating a session for a paid/refunded order.
+     * 2. If a previous Stripe session/payment intent exists, reconciles against Stripe FIRST.
+     * 3. Reuses an open active session; blocks new attempts if processing or status is unknown.
+     * 4. Only creates a new session if no attempt exists or the previous attempt is verified failed/cancelled/expired.
      */
     async createCheckoutSession(orderId, customerEmail, metadata = {}) {
-        try {
-            // Get order with items
-            const order = await orderService.getOrderById(orderId);
-            if (!order) {
-                throw new AppError(httpStatus.NOT_FOUND, "Order not found");
+        const order = await orderService.getOrderById(orderId);
+        if (!order) {
+            throw new AppError(httpStatus.NOT_FOUND, "Order not found");
+        }
+
+        if (
+            order.paymentStatus === PAYMENT_STATUS.SUCCEEDED ||
+            order.paymentStatus === PAYMENT_STATUS.REFUNDED ||
+            order.paymentStatus === PAYMENT_STATUS.PARTIAL_REFUNDED
+        ) {
+            throw new AppError(
+                httpStatus.CONFLICT,
+                "This order has already been paid.",
+                "ORDER_ALREADY_PAID"
+            );
+        }
+
+        // Check existing payment attempt against Stripe before creating a new session
+        let attemptNumber = Number(order.reconciliationAttempts || 0) + 1;
+        if (order.stripeSessionId || order.stripePaymentIntentId) {
+            const reconciled = await this.verifyPaymentStatus(orderId, {
+                source: "pre_retry_check",
+            });
+
+            if (reconciled.status === PAYMENT_STATUS.SUCCEEDED) {
+                throw new AppError(
+                    httpStatus.CONFLICT,
+                    "This order has already been paid.",
+                    "ORDER_ALREADY_PAID"
+                );
             }
 
-            // Build line items
-            const lineItems = this.buildLineItems(order);
+            if (!reconciled.verified) {
+                throw new AppError(
+                    httpStatus.CONFLICT,
+                    "Your payment may have been submitted. We're verifying its status. Please don't make another payment.",
+                    "PAYMENT_VERIFICATION_IN_PROGRESS"
+                );
+            }
 
-            // Build metadata
+            if (reconciled.status === PAYMENT_STATUS.PROCESSING) {
+                throw new AppError(
+                    httpStatus.CONFLICT,
+                    "Your payment is currently processing. Please don't make another payment.",
+                    "PAYMENT_IN_PROGRESS"
+                );
+            }
+
+            // If existing Checkout Session is still open on Stripe, reuse it instead of creating a duplicate
+            if (reconciled.openSessionUrl && reconciled.openSessionId) {
+                return {
+                    id: reconciled.openSessionId,
+                    url: reconciled.openSessionUrl,
+                    reused: true,
+                };
+            }
+
+            // Block retry unless previous attempt is verified failed/cancelled/abandoned
+            if (
+                reconciled.status !== PAYMENT_STATUS.FAILED &&
+                reconciled.status !== PAYMENT_STATUS.CANCELLED &&
+                reconciled.status !== PAYMENT_STATUS.ABANDONED
+            ) {
+                throw new AppError(
+                    httpStatus.CONFLICT,
+                    "Your payment may have been submitted. We're verifying its status. Please don't make another payment.",
+                    "PAYMENT_IN_PROGRESS"
+                );
+            }
+        }
+
+        try {
+            const lineItems = this.buildLineItems(order);
             const sessionMetadata = {
                 orderId: orderId.toString(),
                 ...metadata,
             };
 
-            // Create Stripe session
-            const session = await stripe.checkout.sessions.create({
+            const sessionParams = {
                 payment_method_types: PAYMENT_CONFIG.getPaymentMethodTypes(),
                 mode: PAYMENT_CONFIG.stripe.mode,
-                customer_email: customerEmail,
                 line_items: lineItems,
                 success_url: PAYMENT_CONFIG.getSuccessUrl(orderId),
                 cancel_url: PAYMENT_CONFIG.getCancelUrl(),
@@ -44,30 +110,33 @@ class PaymentService {
                     metadata: sessionMetadata,
                 },
                 expires_at: Math.floor(Date.now() / 1000) + PAYMENT_CONFIG.getSessionExpiry(),
+            };
+            if (typeof customerEmail === "string" && customerEmail.trim().length > 0) {
+                sessionParams.customer_email = customerEmail.trim();
+            }
+
+            // Deterministic Stripe idempotency key per order + retry generation
+            const prevKey = order.stripeSessionId || "initial";
+            const idempotencyKey = `pay_session_${orderId}_${prevKey}_v${attemptNumber}`;
+
+            const session = await stripe.checkout.sessions.create(sessionParams, {
+                idempotencyKey,
             });
 
-            // Update order with session ID
             await orderService.updateOrder(orderId, {
                 stripeSessionId: session.id,
+                stripeSessionIdempotencyKey: idempotencyKey,
                 paymentStatus: PAYMENT_STATUS.PENDING,
             });
 
             return session;
         } catch (error) {
-            console.error("Failed to create Stripe session:", error);
-            
-            // Update order status on failure
-            try {
-                await orderService.updateOrder(orderId, {
-                    paymentStatus: PAYMENT_STATUS.FAILED,
-                });
-            } catch (updateError) {
-                console.error("Failed to update order status:", updateError);
-            }
-
+            if (error instanceof AppError) throw error;
+            logger.error(`Failed to create Stripe session for order ${orderId}: ${error.message}`);
+            // Do NOT mark order failed on transient Stripe API / network error
             throw new AppError(
-                httpStatus.INTERNAL_SERVER_ERROR,
-                "Failed to initiate payment. Please try again."
+                httpStatus.SERVICE_UNAVAILABLE,
+                "Unable to initiate payment right now. Please try again in a moment."
             );
         }
     }
@@ -94,7 +163,6 @@ class PaymentService {
                 });
             }
         } else if (order.product) {
-            // Legacy: single product
             const product = order.product || {};
             lineItems.push({
                 price_data: {
@@ -109,7 +177,6 @@ class PaymentService {
             });
         }
 
-        // Include shipping charge if present
         if (order.shippingCost && order.shippingCost > 0) {
             lineItems.push({
                 price_data: {
@@ -138,7 +205,8 @@ class PaymentService {
             }
             return orderService.getOrderById(orderId);
         } catch (error) {
-            console.error("Failed to retrieve session:", error);
+            if (error instanceof AppError) throw error;
+            logger.error(`Failed to retrieve session ${sessionId}: ${error.message}`);
             throw new AppError(
                 httpStatus.INTERNAL_SERVER_ERROR,
                 "Failed to verify payment session"
@@ -147,67 +215,205 @@ class PaymentService {
     }
 
     /**
-     * Verify payment status
+     * Authoritative Stripe Payment Reconciliation.
+     *
+     * Queries Stripe Checkout Session / Payment Intent directly, verifies
+     * order association, amount, and currency, and transitions the Order
+     * idempotently without ever downgrading a paid or refunded order.
      */
-    async verifyPaymentStatus(orderId) {
+    async verifyPaymentStatus(orderId, { source = "status_check" } = {}) {
         const order = await orderService.getOrderById(orderId);
         if (!order) {
             throw new AppError(httpStatus.NOT_FOUND, "Order not found");
         }
 
-        // If already paid, return success
-        if (order.paymentStatus === PAYMENT_STATUS.SUCCEEDED) {
+        // Terminal paid/refunded states are NEVER downgraded
+        if (
+            order.paymentStatus === PAYMENT_STATUS.SUCCEEDED ||
+            order.paymentStatus === PAYMENT_STATUS.REFUNDED ||
+            order.paymentStatus === PAYMENT_STATUS.PARTIAL_REFUNDED
+        ) {
             return {
-                status: PAYMENT_STATUS.SUCCEEDED,
+                status: order.paymentStatus,
                 order,
                 verified: true,
+                canRetry: false,
             };
         }
 
-        // 1. If stripePaymentIntentId is missing but stripeSessionId exists, retrieve session from Stripe
-        if (!order.stripePaymentIntentId && order.stripeSessionId) {
+        // Track reconciliation attempt timestamp & count
+        try {
+            await Order.updateOne(
+                { _id: orderId },
+                {
+                    $set: { lastReconciledAt: new Date() },
+                    $inc: { reconciliationAttempts: 1 },
+                }
+            );
+        } catch {}
+
+        // 1. Reconcile via Stripe Checkout Session if present
+        if (order.stripeSessionId) {
             try {
                 const checkoutSession = await stripe.checkout.sessions.retrieve(
-                    order.stripeSessionId
+                    order.stripeSessionId,
+                    { expand: ["payment_intent"] }
                 );
 
-                const paymentIntentId = typeof checkoutSession.payment_intent === "object"
-                    ? checkoutSession.payment_intent?.id
-                    : checkoutSession.payment_intent;
+                // Verify session belongs to this exact Order
+                if (
+                    checkoutSession.metadata?.orderId &&
+                    checkoutSession.metadata.orderId.toString() !== orderId.toString()
+                ) {
+                    throw new AppError(
+                        httpStatus.BAD_REQUEST,
+                        "Stripe session does not match this order",
+                        "PAYMENT_ORDER_MISMATCH"
+                    );
+                }
 
-                const isPaid = checkoutSession.payment_status === "paid" || checkoutSession.status === "complete";
+                const paymentIntentObj =
+                    typeof checkoutSession.payment_intent === "object" && checkoutSession.payment_intent
+                        ? checkoutSession.payment_intent
+                        : null;
+                const paymentIntentId = paymentIntentObj?.id || checkoutSession.payment_intent || null;
+                const stripeCustomerEmail =
+                    checkoutSession.customer_details?.email ||
+                    checkoutSession.customer_email ||
+                    paymentIntentObj?.receipt_email ||
+                    null;
 
-                if (isPaid && paymentIntentId) {
-                    await orderService.updateOrder(orderId, {
-                        stripePaymentIntentId: paymentIntentId,
-                    });
+                // Persist PaymentIntent ID as soon as Stripe provides it
+                if (paymentIntentId && !order.stripePaymentIntentId) {
+                    await Order.updateOne(
+                        { _id: orderId },
+                        { $set: { stripePaymentIntentId: paymentIntentId } }
+                    );
+                }
 
+                // Case A: Authoritatively PAID on Stripe
+                if (checkoutSession.payment_status === "paid") {
+                    const effectivePiId = paymentIntentId || `session_${checkoutSession.id}`;
                     await orderService.confirmPaymentAndAssignTag(
                         orderId,
-                        paymentIntentId
+                        effectivePiId,
+                        stripeCustomerEmail,
+                        {
+                            amountTotalCents:
+                                typeof checkoutSession.amount_total === "number"
+                                    ? checkoutSession.amount_total
+                                    : undefined,
+                            currency: checkoutSession.currency || undefined,
+                            sessionId: checkoutSession.id,
+                            source,
+                        }
                     );
 
+                    const updated = await orderService.getOrderById(orderId);
                     return {
                         status: PAYMENT_STATUS.SUCCEEDED,
-                        order: await orderService.getOrderById(orderId),
+                        order: updated,
                         verified: true,
+                        canRetry: false,
                     };
-                } else if (checkoutSession.status === "expired") {
-                    await orderService.updateOrder(orderId, {
-                        paymentStatus: PAYMENT_STATUS.CANCELLED,
-                    });
+                }
+
+                // Case B: Session expired -> safely cancelled (retry allowed)
+                if (checkoutSession.status === "expired") {
+                    await orderService.recordPaymentStatusTransition(
+                        orderId,
+                        PAYMENT_STATUS.CANCELLED,
+                        {
+                            source,
+                            stripeSessionId: checkoutSession.id,
+                            stripePaymentIntentId: paymentIntentId,
+                            note: "Stripe Checkout Session expired",
+                        }
+                    );
+                    const updated = await orderService.getOrderById(orderId);
                     return {
-                        status: PAYMENT_STATUS.CANCELLED,
-                        order: await orderService.getOrderById(orderId),
+                        status: updated.paymentStatus,
+                        order: updated,
                         verified: true,
+                        canRetry: updated.paymentStatus === PAYMENT_STATUS.CANCELLED,
+                    };
+                }
+
+                // Case C: PaymentIntent is processing or async payment submitted
+                if (
+                    checkoutSession.status === "complete" ||
+                    paymentIntentObj?.status === "processing" ||
+                    paymentIntentObj?.status === "requires_capture" ||
+                    paymentIntentObj?.status === "requires_action"
+                ) {
+                    await orderService.recordPaymentStatusTransition(
+                        orderId,
+                        PAYMENT_STATUS.PROCESSING,
+                        {
+                            source,
+                            stripeSessionId: checkoutSession.id,
+                            stripePaymentIntentId: paymentIntentId,
+                            note: `Stripe payment processing (${paymentIntentObj?.status || checkoutSession.status})`,
+                        }
+                    );
+                    const updated = await orderService.getOrderById(orderId);
+                    return {
+                        status: updated.paymentStatus,
+                        order: updated,
+                        verified: true,
+                        canRetry: false,
+                    };
+                }
+
+                // Case D: PaymentIntent explicitly failed
+                if (
+                    paymentIntentObj?.status === "requires_payment_method" &&
+                    paymentIntentObj?.last_payment_error
+                ) {
+                    await orderService.recordPaymentStatusTransition(
+                        orderId,
+                        PAYMENT_STATUS.FAILED,
+                        {
+                            source,
+                            stripeSessionId: checkoutSession.id,
+                            stripePaymentIntentId: paymentIntentId,
+                            note: paymentIntentObj.last_payment_error.message || "Payment attempt failed",
+                        }
+                    );
+                    const updated = await orderService.getOrderById(orderId);
+                    return {
+                        status: updated.paymentStatus,
+                        order: updated,
+                        verified: true,
+                        canRetry: updated.paymentStatus === PAYMENT_STATUS.FAILED,
+                    };
+                }
+
+                // Case E: Session is still open on Stripe (pending customer completion)
+                if (checkoutSession.status === "open") {
+                    return {
+                        status: order.paymentStatus,
+                        order,
+                        verified: true,
+                        canRetry: false,
+                        openSessionId: checkoutSession.id,
+                        openSessionUrl: checkoutSession.url || null,
                     };
                 }
             } catch (sessionError) {
-                console.error("Failed to verify Stripe checkout session:", sessionError);
+                if (sessionError instanceof AppError) throw sessionError;
+                logger.error(`Failed to reconcile Stripe session for order ${orderId}: ${sessionError.message}`);
+                return {
+                    status: order.paymentStatus,
+                    order,
+                    verified: false,
+                    canRetry: false,
+                    error: "Unable to reach Stripe to verify payment status",
+                };
             }
         }
 
-        // 2. If has stripe payment intent, check status
+        // 2. Fallback: Reconcile directly via Stripe PaymentIntent ID if present
         const activePaymentIntentId = order.stripePaymentIntentId;
         if (activePaymentIntentId) {
             try {
@@ -215,9 +421,44 @@ class PaymentService {
                     activePaymentIntentId
                 );
 
+                if (
+                    paymentIntent.metadata?.orderId &&
+                    paymentIntent.metadata.orderId.toString() !== orderId.toString()
+                ) {
+                    throw new AppError(
+                        httpStatus.BAD_REQUEST,
+                        "Stripe payment intent does not match this order",
+                        "PAYMENT_ORDER_MISMATCH"
+                    );
+                }
+
+                if (paymentIntent.status === "succeeded") {
+                    await orderService.confirmPaymentAndAssignTag(
+                        orderId,
+                        activePaymentIntentId,
+                        paymentIntent.receipt_email || null,
+                        {
+                            amountTotalCents:
+                                typeof paymentIntent.amount_received === "number" && paymentIntent.amount_received > 0
+                                    ? paymentIntent.amount_received
+                                    : paymentIntent.amount,
+                            currency: paymentIntent.currency || undefined,
+                            source,
+                        }
+                    );
+                    const updated = await orderService.getOrderById(orderId);
+                    return {
+                        status: PAYMENT_STATUS.SUCCEEDED,
+                        order: updated,
+                        verified: true,
+                        canRetry: false,
+                    };
+                }
+
                 const statusMap = {
-                    succeeded: PAYMENT_STATUS.SUCCEEDED,
-                    requires_payment_method: PAYMENT_STATUS.PENDING,
+                    requires_payment_method: paymentIntent.last_payment_error
+                        ? PAYMENT_STATUS.FAILED
+                        : PAYMENT_STATUS.PENDING,
                     requires_confirmation: PAYMENT_STATUS.PROCESSING,
                     requires_action: PAYMENT_STATUS.PROCESSING,
                     processing: PAYMENT_STATUS.PROCESSING,
@@ -227,45 +468,49 @@ class PaymentService {
 
                 const mappedStatus = statusMap[paymentIntent.status] || PAYMENT_STATUS.PENDING;
 
-                // Update order if status changed
                 if (mappedStatus !== order.paymentStatus) {
-                    if (mappedStatus === PAYMENT_STATUS.SUCCEEDED && !order.isStockDeducted) {
-                        await orderService.confirmPaymentAndAssignTag(
-                            orderId,
-                            activePaymentIntentId
-                        );
-                    } else {
-                        await orderService.updateOrder(orderId, {
-                            paymentStatus: mappedStatus,
-                        });
-                    }
+                    await orderService.recordPaymentStatusTransition(orderId, mappedStatus, {
+                        source,
+                        stripePaymentIntentId: activePaymentIntentId,
+                        note: `Reconciled from PaymentIntent status: ${paymentIntent.status}`,
+                    });
                 }
 
+                const updated = await orderService.getOrderById(orderId);
                 return {
-                    status: mappedStatus,
-                    order: await orderService.getOrderById(orderId),
+                    status: updated.paymentStatus,
+                    order: updated,
                     verified: true,
+                    canRetry:
+                        updated.paymentStatus === PAYMENT_STATUS.FAILED ||
+                        updated.paymentStatus === PAYMENT_STATUS.CANCELLED,
                 };
             } catch (error) {
-                console.error("Failed to verify payment intent:", error);
+                if (error instanceof AppError) throw error;
+                logger.error(`Failed to reconcile PaymentIntent for order ${orderId}: ${error.message}`);
                 return {
                     status: order.paymentStatus,
                     order,
                     verified: false,
+                    canRetry: false,
                     error: "Failed to verify payment status",
                 };
             }
         }
 
+        // Order has no Stripe session or payment intent yet
         return {
             status: order.paymentStatus,
             order,
             verified: true,
+            canRetry:
+                order.paymentStatus === PAYMENT_STATUS.FAILED ||
+                order.paymentStatus === PAYMENT_STATUS.CANCELLED,
         };
     }
 
     /**
-     * Handle payment cancellation
+     * Handle payment cancellation (Fail-closed against Stripe)
      */
     async handleCancellation(orderId) {
         const order = await orderService.getOrderById(orderId);
@@ -288,7 +533,6 @@ class PaymentService {
             return order;
         }
 
-        // Safety Guard 1 (SEC-03 Fail-Closed): Check live Stripe state if session exists
         if (order.stripeSessionId) {
             try {
                 const checkoutSession = await stripe.checkout.sessions.retrieve(order.stripeSessionId);
@@ -299,11 +543,8 @@ class PaymentService {
                     );
                 }
             } catch (stripeErr) {
-                // If it's our own AppError, rethrow
                 if (stripeErr instanceof AppError) throw stripeErr;
-
-                // If Stripe API timed out, returned 500, or failed to connect, FAIL CLOSED!
-                logger.error(`[handleCancellation] Stripe API failure during checkout session check for order ${orderId}: ${stripeErr.message}`);
+                logger.error(`[handleCancellation] Stripe API failure for order ${orderId}: ${stripeErr.message}`);
                 throw new AppError(
                     httpStatus.SERVICE_UNAVAILABLE,
                     "Payment status could not be verified with payment provider. Please retry in a moment."
@@ -311,13 +552,12 @@ class PaymentService {
             }
         }
 
-        // Safety Guard 2 (SEC-03 Atomic Conditional State Transition):
-        // Update order ONLY if paymentStatus is NOT succeeded/paid and fulfillmentStatus is NOT cancelled/shipped/delivered
         const nonCancellablePaymentStatuses = [
             PAYMENT_STATUS.SUCCEEDED,
             "paid",
             "succeeded",
             "refunded",
+            "partial_refunded",
         ];
 
         const updatedOrder = await Order.findOneAndUpdate(
@@ -332,6 +572,16 @@ class PaymentService {
                     cancelledAt: new Date(),
                     cancellationReason: "Payment cancelled by customer",
                 },
+                $push: {
+                    paymentAuditLog: {
+                        fromStatus: order.paymentStatus,
+                        toStatus: PAYMENT_STATUS.CANCELLED,
+                        source: "customer_cancel",
+                        stripeSessionId: order.stripeSessionId || null,
+                        note: "Payment cancelled by customer",
+                        at: new Date(),
+                    },
+                },
             },
             {
                 new: true,
@@ -339,7 +589,6 @@ class PaymentService {
             }
         ).lean();
 
-        // If the atomic update didn't match, reload order and report the current state
         if (!updatedOrder) {
             const reloadedOrder = await orderService.getOrderById(orderId);
             if (

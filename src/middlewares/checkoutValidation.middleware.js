@@ -38,16 +38,16 @@ const guestCheckoutSchema = Joi.object({
     giftSenderName: Joi.string().max(100).allow(null, ""),
     giftMessages: Joi.array().items(giftMessageEntryValidation).optional(),
 
-    // Nested shape (preferred)
+    // Nested shape (preferred) — email is optional because Stripe Hosted Checkout collects it directly for guests
     guestCustomer: Joi.object({
         fullName: Joi.string().min(2).max(100).required(),
-        email: Joi.string().email().required(),
+        email: Joi.string().email().allow(null, "").optional(),
         phone: Joi.string().allow(null, ""),
     }),
 
     shippingAddress: Joi.object({
         fullName: Joi.string().min(2).max(100).required(),
-        email: Joi.string().email().required(),
+        email: Joi.string().email().allow(null, "").optional(),
         phone: Joi.string().allow(null, ""),
         address: Joi.string().required(),
         city: Joi.string().required(),
@@ -59,7 +59,7 @@ const guestCheckoutSchema = Joi.object({
     // Flat shape - this is what Checkout.jsx actually sends today.
     // We accept it here and normalize it into guestCustomer/shippingAddress below.
     fullName: Joi.string().min(2).max(100),
-    email: Joi.string().email(),
+    email: Joi.string().email().allow(null, "").optional(),
     phone: Joi.string().allow(null, ""),
     address: Joi.string(),
     city: Joi.string(),
@@ -105,19 +105,17 @@ export const validateCheckout = (req, res, next) => {
         };
     }
 
-    if (!value.guestCustomer && isGuest && value.email) {
+    if (!value.guestCustomer && isGuest && (value.fullName || value.email)) {
         value.guestCustomer = {
-            fullName: value.fullName,
-            email: value.email,
-            phone: value.phone,
+            fullName: value.fullName || null,
+            email: value.email || null,
+            phone: value.phone || null,
         };
     }
 
-    // Guests must end up with a full shipping address + guest customer info
-    // (whether they sent it nested or flat).
+    // Guests must end up with a full shipping address (email is collected by Stripe Hosted Checkout if not already known).
     if (isGuest) {
         const missing = [];
-        if (!value.guestCustomer?.email) missing.push('"guestCustomer" is required');
         if (
             !value.shippingAddress?.fullName ||
             !value.shippingAddress?.address ||
