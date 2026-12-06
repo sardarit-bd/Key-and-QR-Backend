@@ -12,6 +12,12 @@ import mongoose from "mongoose";
 import pendingQuoteRepository from "../pendingQuote/pendingQuote.repository.js";
 import PAYMENT_CONFIG from "../../config/payment.config.js";
 import PAYMENT_STATUS from "../../config/paymentStatus.js";
+import sendEmail from "../../utils/sendEmail.js";
+import {
+  orderConfirmationTemplate,
+  adminNewOrderAlertTemplate,
+  shippingConfirmationTemplate,
+} from "../../templates/emailTemplates.js";
 import logger from "../../utils/logger.js";
 import { generateGuestAccessToken } from "../../utils/jwt.js";
 import User from "../../models/user.model.js";
@@ -1532,6 +1538,68 @@ const confirmPaymentAndAssignTag = async (
       return updatedOrder;
     });
 
+    // ✅ Dispatch idempotent post-payment transactional emails (non-blocking)
+    try {
+      const confirmedOrder = result || (await Order.findById(orderId).populate("user", "email name").lean());
+      if (confirmedOrder && confirmedOrder.paymentStatus === PAYMENT_STATUS.SUCCEEDED) {
+        let customerEmail =
+          stripeCustomerEmail ||
+          confirmedOrder.shippingAddress?.email ||
+          confirmedOrder.guestCustomer?.email ||
+          confirmedOrder.user?.email ||
+          null;
+        if (!customerEmail && confirmedOrder.user) {
+          const buyerDoc = await User.findById(confirmedOrder.user).select("email").lean();
+          customerEmail = buyerDoc?.email || null;
+        }
+
+        // 1. Order Confirmation email to customer (idempotent)
+        if (customerEmail) {
+          const claimedCustomerEmail = await Order.findOneAndUpdate(
+            { _id: orderId, "emailsSent.orderConfirmation": { $ne: true } },
+            { $set: { "emailsSent.orderConfirmation": true } },
+            { new: true }
+          );
+          if (claimedCustomerEmail) {
+            try {
+              await sendEmail({
+                to: customerEmail,
+                subject: `Order Confirmed (#${String(orderId).slice(-8).toUpperCase()}) — MyInspireTag`,
+                html: orderConfirmationTemplate({ order: confirmedOrder }),
+              });
+              logger.info(`📧 Order confirmation email dispatched for order ${orderId}`);
+            } catch (emailErr) {
+              logger.warn(`⚠️ Order confirmation email failed for order ${orderId}: ${emailErr.message}`);
+            }
+          }
+        }
+
+        // 2. Admin New Order Alert email (idempotent)
+        const adminRecipient = env.adminEmail || env.emailUser || null;
+        if (adminRecipient) {
+          const claimedAdminEmail = await Order.findOneAndUpdate(
+            { _id: orderId, "emailsSent.adminNewOrderAlert": { $ne: true } },
+            { $set: { "emailsSent.adminNewOrderAlert": true } },
+            { new: true }
+          );
+          if (claimedAdminEmail) {
+            try {
+              await sendEmail({
+                to: adminRecipient,
+                subject: `New Paid Order (#${String(orderId).slice(-8).toUpperCase()}) — MyInspireTag`,
+                html: adminNewOrderAlertTemplate({ order: confirmedOrder, customerEmail }),
+              });
+              logger.info(`📧 Admin new order alert email dispatched for order ${orderId}`);
+            } catch (adminEmailErr) {
+              logger.warn(`⚠️ Admin new order alert email failed for order ${orderId}: ${adminEmailErr.message}`);
+            }
+          }
+        }
+      }
+    } catch (postEmailErr) {
+      logger.warn(`⚠️ Post-payment email dispatch error for order ${orderId}: ${postEmailErr.message}`);
+    }
+
     return result;
   } catch (error) {
     logger.error(`❌ Failed to confirm payment for order ${orderId}:`, error.message);
@@ -2377,6 +2445,39 @@ const updateOrder = async (id, payload, session = null, user = null) => {
     payload.fulfillmentStatus &&
     payload.fulfillmentStatus !== order.fulfillmentStatus
   ) {
+    // ✅ Dispatch idempotent Shipping Confirmation email when order transitions to "shipped"
+    if (payload.fulfillmentStatus === "shipped") {
+      try {
+        let recipientEmail =
+          updatedOrder?.shippingAddress?.email ||
+          updatedOrder?.guestCustomer?.email ||
+          order.shippingAddress?.email ||
+          order.guestCustomer?.email ||
+          null;
+        if (!recipientEmail && (updatedOrder?.user || order.user)) {
+          const buyerDoc = await User.findById(updatedOrder?.user || order.user).select("email").lean();
+          recipientEmail = buyerDoc?.email || null;
+        }
+        if (recipientEmail) {
+          const claimedShipEmail = await Order.findOneAndUpdate(
+            { _id: order._id, "emailsSent.shippingConfirmation": { $ne: true } },
+            { $set: { "emailsSent.shippingConfirmation": true } },
+            { new: true }
+          );
+          if (claimedShipEmail) {
+            await sendEmail({
+              to: recipientEmail,
+              subject: `Your MyInspireTag Order Has Shipped! (#${String(order._id).slice(-8).toUpperCase()})`,
+              html: shippingConfirmationTemplate({ order: updatedOrder || order }),
+            });
+            logger.info(`📧 Shipping confirmation email dispatched for order ${order._id}`);
+          }
+        }
+      } catch (shipEmailErr) {
+        logger.warn(`⚠️ Shipping confirmation email failed for order ${order._id}: ${shipEmailErr.message}`);
+      }
+    }
+
     const changeLog = {
       orderId: order._id,
       from: order.fulfillmentStatus,

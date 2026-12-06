@@ -29,6 +29,7 @@ const register = catchAsync(async (req, res) => {
       accessToken: result.accessToken,
       refreshToken: result.refreshToken,
       tagClaimResult: result.tagClaimResult || null,
+      emailVerificationSent: Boolean(result.emailVerificationSent),
     },
   });
 });
@@ -52,6 +53,7 @@ const login = catchAsync(async (req, res) => {
       user: result.user,
       accessToken: result.accessToken,
       refreshToken: result.refreshToken,
+      tagClaimResult: result.tagClaimResult || null,
     },
   });
 });
@@ -158,9 +160,82 @@ const changePassword = catchAsync(async (req, res) => {
   });
 });
 
+// Encode/decode OAuth state preserving both redirect and tagCode safely
+const encodeOAuthState = ({ redirect = "", tagCode = "" }) => {
+  if (!redirect && !tagCode) return "";
+  try {
+    return Buffer.from(JSON.stringify({ r: redirect || "", t: tagCode || "" })).toString("base64url");
+  } catch {
+    return redirect || "";
+  }
+};
+
+const decodeOAuthState = (rawState = "") => {
+  if (!rawState || typeof rawState !== "string") {
+    return { redirect: "", tagCode: "" };
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(rawState, "base64url").toString("utf8"));
+    if (parsed && typeof parsed === "object" && ("r" in parsed || "t" in parsed)) {
+      return {
+        redirect: typeof parsed.r === "string" ? parsed.r : "",
+        tagCode: typeof parsed.t === "string" ? parsed.t.trim() : "",
+      };
+    }
+  } catch {
+    // Backward compatibility: plain redirect string
+  }
+  const tagMatch = rawState.match(/^\/(?:t|tag)\/([^/?#]+)/);
+  return {
+    redirect: rawState,
+    tagCode: tagMatch ? tagMatch[1] : "",
+  };
+};
+
+// Verify email with 6-digit OTP
+const verifyEmail = catchAsync(async (req, res) => {
+  const result = await authService.verifyEmailOtp({
+    userId: req.user?.userId || null,
+    email: req.body?.email || null,
+    otp: req.body?.otp,
+  });
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: result.alreadyVerified
+      ? "Email is already verified"
+      : "Email verified successfully",
+    data: result,
+  });
+});
+
+// Resend 6-digit email verification OTP
+const resendVerification = catchAsync(async (req, res) => {
+  const result = await authService.resendEmailVerificationOtp({
+    userId: req.user?.userId || null,
+    email: req.body?.email || null,
+  });
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: result.alreadyVerified
+      ? "Email is already verified"
+      : "Verification code sent to your email",
+    data: result,
+  });
+});
+
 // Google Login
 const googleLogin = (req, res, next) => {
-  const state = req.query.redirect || "";
+  const redirect = typeof req.query.redirect === "string" ? req.query.redirect : "";
+  let tagCode = typeof req.query.tagCode === "string" ? req.query.tagCode.trim() : "";
+  if (!tagCode && redirect) {
+    const tagMatch = redirect.match(/^\/(?:t|tag)\/([^/?#]+)/);
+    if (tagMatch) tagCode = tagMatch[1];
+  }
+  const state = encodeOAuthState({ redirect, tagCode });
   passport.authenticate("google", {
     scope: ["profile", "email"],
     session: false,
@@ -170,18 +245,20 @@ const googleLogin = (req, res, next) => {
 
 const googleCallback = catchAsync(async (req, res, next) => {
   passport.authenticate("google", { session: false }, async (err, profile) => {
-    const state = req.query.state || "";
-    const redirectParam = state ? `&redirect=${encodeURIComponent(state)}` : "";
+    const { redirect, tagCode } = decodeOAuthState(req.query.state || "");
+    const redirectParam = redirect ? `&redirect=${encodeURIComponent(redirect)}` : "";
+    const tagCodeParam = tagCode ? `&tagCode=${encodeURIComponent(tagCode)}` : "";
 
     if (err || !profile) {
       console.error("Google auth error:", err);
-      return res.redirect(`${env.clientUrl}/login?error=google_auth_failed${redirectParam}`);
+      return res.redirect(`${env.clientUrl}/login?error=google_auth_failed${redirectParam}${tagCodeParam}`);
     }
 
     try {
       const metadata = {
         ipAddress: req.ip || req.connection?.remoteAddress,
         userAgent: req.headers["user-agent"],
+        ...(tagCode ? { tagCode } : {}),
       };
 
       const result = await authService.handleSocialLogin(profile, "google", metadata);
@@ -198,12 +275,12 @@ const googleCallback = catchAsync(async (req, res, next) => {
         expiresAt: new Date(Date.now() + 60 * 1000), // 60 seconds TTL
       });
 
-      const redirectUrl = `${env.clientUrl}/callback?code=${rawCode}${redirectParam}`;
+      const redirectUrl = `${env.clientUrl}/callback?code=${rawCode}${redirectParam}${tagCodeParam}`;
 
       return res.redirect(redirectUrl);
     } catch (error) {
       console.error("Social login error:", error);
-      return res.redirect(`${env.clientUrl}/login?error=social_login_failed${redirectParam}`);
+      return res.redirect(`${env.clientUrl}/login?error=social_login_failed${redirectParam}${tagCodeParam}`);
     }
   })(req, res, next);
 });
@@ -281,6 +358,8 @@ const socialLoginSuccess = catchAsync(async (req, res) => {
 export default {
   register,
   login,
+  verifyEmail,
+  resendVerification,
   getMe,
   refreshToken,
   logout,

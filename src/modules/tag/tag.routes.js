@@ -27,6 +27,9 @@ router.get("/:tagCode/personal-message", tagController.getPersonalMessage);
 // Get my tags
 router.get("/me", auth(), tagController.getMyTags);
 
+// Connect physical tag to authenticated user account ("Connect MyInspireTag")
+router.post("/connect", auth(), tagController.connectTag);
+
 // Activate tag
 router.post("/activate/:tagCode", auth(), tagController.activateTag);
 

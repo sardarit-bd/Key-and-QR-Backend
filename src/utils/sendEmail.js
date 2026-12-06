@@ -4,7 +4,7 @@ import logger from "./logger.js";
 import AppError from "./AppError.js";
 import httpStatus from "../constants/httpStatus.js";
 
-const sendEmail = async ({ to, subject, html }) => {
+const sendEmail = async ({ to, subject, html, suppressLogBody = false }) => {
   // Check if SMTP credentials are configured
   if (!env.emailHost || !env.emailUser || !env.emailPass) {
     if (env.nodeEnv !== "production") {
@@ -14,7 +14,7 @@ const sendEmail = async ({ to, subject, html }) => {
       console.log(`Subject: ${subject}`);
       console.log(`Timestamp: ${new Date().toISOString()}`);
       console.log(`------------------------------------------------------------`);
-      console.log(html);
+      console.log(suppressLogBody ? "[Redacted sensitive email body]" : html);
       console.log(`============================================================\n`);
       return { messageId: "dev-simulated-" + Date.now() };
     }

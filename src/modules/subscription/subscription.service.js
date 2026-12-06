@@ -7,6 +7,7 @@ import tagRepository from "../tag/tag.repository.js";
 import subscriptionRules from "./subscription.config.js";
 import authRepository from "../auth/auth.repository.js";
 import sendEmail from "../../utils/sendEmail.js";
+import { subscriptionLifecycleTemplate } from "../../templates/emailTemplates.js";
 import logger from "../../utils/logger.js";
 import User from "../../models/user.model.js";
 import Tag from "../tag/tag.model.js";
@@ -214,6 +215,25 @@ const cancelMySubscription = async (userId, tagCode) => {
       ? new Date(stripeSub.items.data[0].current_period_end * 1000)
       : subscription.currentPeriodEnd,
   });
+
+  // Dispatch cancellation confirmation email (non-blocking)
+  try {
+    const userDoc = await User.findById(userId).select("email name").lean();
+    if (userDoc?.email) {
+      await sendEmail({
+        to: userDoc.email,
+        subject: "Your MyInspireTag Premium Subscription Has Been Cancelled",
+        html: subscriptionLifecycleTemplate({
+          event: "cancelled",
+          name: userDoc.name,
+          periodEnd: updated?.currentPeriodEnd || subscription.currentPeriodEnd,
+        }),
+      });
+      logger.info(`📧 Subscription cancellation email dispatched for user ${userId}`);
+    }
+  } catch (emailErr) {
+    logger.warn(`⚠️ Failed to send subscription cancellation email: ${emailErr.message}`);
+  }
 
   return updated;
 };
@@ -649,6 +669,29 @@ const handleInvoicePaymentSucceeded = async (invoice) => {
     }
 
     logger.info(`✅ Successfully updated subscription ${local._id} to subscriber status on invoice.paid`);
+
+    // Dispatch renewal email on recurring billing cycles (avoid duplicating initial welcome email)
+    if (invoice.billing_reason === "subscription_cycle" && userId) {
+      try {
+        const userDoc = await User.findById(userId).select("email name").lean();
+        const recipientEmail = userDoc?.email || invoice.customer_email;
+        if (recipientEmail) {
+          await sendEmail({
+            to: recipientEmail,
+            subject: "Your MyInspireTag Premium Subscription Renewed",
+            html: subscriptionLifecycleTemplate({
+              event: "renewed",
+              name: userDoc?.name,
+              periodEnd: currentPeriodEnd,
+            }),
+          });
+          logger.info(`📧 Subscription renewal email dispatched for user ${userId}`);
+        }
+      } catch (emailErr) {
+        logger.warn(`⚠️ Failed to send subscription renewal email: ${emailErr.message}`);
+      }
+    }
+
     return updated;
   }
 
@@ -667,6 +710,26 @@ const handleInvoicePaymentFailed = async (invoice) => {
       status: "past_due",
     });
     logger.warn(`⚠️ Subscription ${local._id} marked past_due after invoice payment failure.`);
+
+    // Dispatch payment failed lifecycle email (non-blocking)
+    try {
+      const userId = local.user?._id || local.user;
+      const userDoc = userId ? await User.findById(userId).select("email name").lean() : null;
+      const recipientEmail = userDoc?.email || invoice.customer_email;
+      if (recipientEmail) {
+        await sendEmail({
+          to: recipientEmail,
+          subject: "Action Required: MyInspireTag Subscription Payment Failed",
+          html: subscriptionLifecycleTemplate({
+            event: "payment_failed",
+            name: userDoc?.name,
+          }),
+        });
+        logger.info(`📧 Subscription payment failure email dispatched for subscription ${local._id}`);
+      }
+    } catch (emailErr) {
+      logger.warn(`⚠️ Failed to send subscription payment failure email: ${emailErr.message}`);
+    }
   }
   return null;
 };

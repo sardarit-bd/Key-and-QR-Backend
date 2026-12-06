@@ -388,6 +388,16 @@ const orderSchema = new mongoose.Schema(
         },
 
         // ============================================================
+        // TRANSACTIONAL EMAIL IDEMPOTENCY TRACKING
+        // ============================================================
+
+        emailsSent: {
+            orderConfirmation: { type: Boolean, default: false },
+            adminNewOrderAlert: { type: Boolean, default: false },
+            shippingConfirmation: { type: Boolean, default: false },
+        },
+
+        // ============================================================
         // INVENTORY TRACKING
         // ============================================================
 

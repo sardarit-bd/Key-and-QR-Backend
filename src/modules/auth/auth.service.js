@@ -12,6 +12,7 @@ import {
 } from "../../utils/jwt.js";
 import authRepository from "./auth.repository.js";
 import resetPasswordTemplate from "../../templates/resetPasswordTemplate.js";
+import { emailVerificationOtpTemplate } from "../../templates/emailTemplates.js";
 import { uploadImageBuffer } from './../../utils/cloudinary.util.js';
 import guestClaimService from "./guestClaim.service.js";
 import logger from "../../utils/logger.js";
@@ -73,6 +74,22 @@ const revokeAllUserTokens = async (userId) => {
   );
 };
 
+const sanitizeUserForResponse = (user) => ({
+  _id: user._id,
+  name: user.name,
+  email: user.email,
+  role: user.role,
+  profileImage: user.profileImage?.url || user.profileImage || null,
+  provider: user.provider,
+  isEmailVerified: user.isEmailVerified || false,
+  createdAt: user.createdAt,
+  updatedAt: user.updatedAt,
+  stripeCustomerId: user.stripeCustomerId || null,
+  nameChangedAt: user.nameChangedAt || null,
+  isPremium: Boolean(user.isPremium || user.subscriptionTier === "subscriber"),
+  subscriptionTier: user.subscriptionTier || (user.isPremium ? "subscriber" : "free"),
+});
+
 /**
  * Build authentication response with tokens and user data
  */
@@ -89,21 +106,7 @@ const buildAuthResponse = (user) => {
   return {
     accessToken,
     refreshToken,
-    user: {
-      _id: user._id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      profileImage: user.profileImage?.url || user.profileImage || null,
-      provider: user.provider,
-      isEmailVerified: user.isEmailVerified || false,
-      createdAt: user.createdAt,
-      updatedAt: user.updatedAt,
-      stripeCustomerId: user.stripeCustomerId || null,
-      nameChangedAt: user.nameChangedAt || null,
-      isPremium: Boolean(user.isPremium || user.subscriptionTier === "subscriber"),
-      subscriptionTier: user.subscriptionTier || (user.isPremium ? "subscriber" : "free"),
-    },
+    user: sanitizeUserForResponse(user),
   };
 };
 
@@ -181,11 +184,17 @@ const claimScannedTagIfExists = async (userId, tagCode) => {
     }
 
     // 1. Update Tag ownership & activation
+    const claimingUser = await User.findById(userId).select("isPremium subscriptionTier").lean();
+    const isSubscriber = Boolean(claimingUser?.isPremium || claimingUser?.subscriptionTier === "subscriber");
+
     tag.owner = userId;
     tag.isActivated = true;
     tag.isActive = true;
     if (!tag.activatedAt) {
       tag.activatedAt = new Date();
+    }
+    if (isSubscriber) {
+      tag.subscriptionType = "subscriber";
     }
     await tag.save();
 
@@ -279,7 +288,7 @@ const claimScannedTagIfExists = async (userId, tagCode) => {
         logger.info(`✅ Created initial ReceivedQuote for user ${userId} from claimed tag ${normalizedCode}`);
       }
 
-      // 4. Backfill user scan record
+      // 4. Backfill user scan record (preserving revealedAt for Workstream 04 Latest Quotes & 6-month history)
       try {
         await scanRepository.createScan({
           tag: tag._id,
@@ -287,6 +296,7 @@ const claimScannedTagIfExists = async (userId, tagCode) => {
           quote: activeQuote._id,
           category: activeQuote.category || "faith",
           scanDateKey: todayKey,
+          revealedAt: new Date(),
           sourceType: quoteSource,
         });
       } catch (scanErr) {
@@ -365,13 +375,23 @@ const registerUser = async (payload, metadata = {}) => {
     tagClaimResult = await claimScannedTagIfExists(createdUser._id, tagCode);
   }
 
+  // 6.5 Generate and send 6-digit email verification OTP (non-blocking — never logs raw OTP)
+  let emailVerificationSent = false;
+  try {
+    await sendEmailVerificationOtp(createdUser);
+    emailVerificationSent = true;
+  } catch (otpErr) {
+    logger.warn(`Could not dispatch verification OTP for user ${createdUser._id}: ${otpErr.message}`);
+  }
+
   // 7. Security Fix (SEC-02): Do NOT automatically claim unverified guest resources on registration!
-  // Guest orders and tags must not be claimed until the email is verified or authenticated via trusted provider/login.
+  // Guest orders and tags are claimed once email is verified via 6-digit OTP or trusted OAuth/verified login.
 
   // 8. Return auth response
   return {
     ...authResponse,
     tagClaimResult,
+    emailVerificationSent,
   };
 };
 
@@ -428,11 +448,20 @@ const loginUser = async (payload, metadata = {}) => {
   // 7. Store refresh token
   await storeRefreshToken(user._id, authResponse.refreshToken, metadata);
 
-  // 8. Claim guest resources (non-blocking)
+  // 8. Claim guest resources (non-blocking; requires verified email)
   await claimGuestResourcesIfExists(user._id, user.email);
 
+  // 8.5 Claim scanned tag if tagCode was provided (non-blocking)
+  let tagClaimResult = null;
+  if (payload.tagCode) {
+    tagClaimResult = await claimScannedTagIfExists(user._id, payload.tagCode);
+  }
+
   // 9. Return auth response
-  return authResponse;
+  return {
+    ...authResponse,
+    tagClaimResult,
+  };
 };
 
 /**
@@ -578,12 +607,16 @@ const handleSocialLogin = async (profile, provider, metadata = {}) => {
   await claimGuestResourcesIfExists(user._id, user.email);
 
   // 8. Claim scanned tag if metadata.tagCode was provided (non-blocking)
+  let tagClaimResult = null;
   if (metadata?.tagCode) {
-    await claimScannedTagIfExists(user._id, metadata.tagCode);
+    tagClaimResult = await claimScannedTagIfExists(user._id, metadata.tagCode);
   }
 
   // 9. Return auth response
-  return authResponse;
+  return {
+    ...authResponse,
+    tagClaimResult,
+  };
 };
 
 /**
@@ -1049,6 +1082,192 @@ const uploadAvatar = async (userId, imageBuffer) => {
 };
 
 // ===============================
+// EMAIL VERIFICATION (6-DIGIT OTP)
+// ===============================
+
+const EMAIL_OTP_TTL_MS = 15 * 60 * 1000; // 15 minutes
+const EMAIL_OTP_MAX_ATTEMPTS = 5;
+const EMAIL_OTP_RESEND_COOLDOWN_MS = 60 * 1000; // 60 seconds
+
+/**
+ * Generate a cryptographically secure 6-digit OTP, store only its SHA-256 hash,
+ * and send the verification email. Never logs the raw OTP.
+ */
+const sendEmailVerificationOtp = async (user) => {
+  if (!user?._id || !user?.email) {
+    throw new AppError(httpStatus.BAD_REQUEST, "Valid user is required");
+  }
+
+  const rawOtp = crypto.randomInt(100000, 1000000).toString();
+  const otpHash = hashToken(rawOtp);
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + EMAIL_OTP_TTL_MS);
+
+  await User.findByIdAndUpdate(user._id, {
+    emailVerificationOtpHash: otpHash,
+    emailVerificationOtpExpires: expiresAt,
+    emailVerificationOtpAttempts: 0,
+    emailVerificationLastSentAt: now,
+  });
+
+  await sendEmail({
+    to: user.email,
+    subject: "Verify your MyInspireTag email address",
+    html: emailVerificationOtpTemplate({
+      name: user.name,
+      otp: rawOtp,
+      expiresMinutes: 15,
+    }),
+    suppressLogBody: true,
+  });
+
+  logger.info(`Email verification OTP dispatched for user ${user._id}`);
+  return { sent: true, expiresAt };
+};
+
+/**
+ * Verify a 6-digit email OTP, mark user verified, and automatically claim
+ * any eligible guest orders & tags.
+ */
+const verifyEmailOtp = async ({ userId = null, email = null, otp }) => {
+  const normalizedOtp = String(otp || "").trim();
+  if (!/^\d{6}$/.test(normalizedOtp)) {
+    throw new AppError(httpStatus.BAD_REQUEST, "Verification code must be a 6-digit number");
+  }
+
+  let userQuery = null;
+  if (userId) {
+    userQuery = { _id: userId, isDeleted: { $ne: true } };
+  } else if (email) {
+    userQuery = { email: String(email).toLowerCase().trim(), isDeleted: { $ne: true } };
+  } else {
+    throw new AppError(httpStatus.BAD_REQUEST, "Authentication or email is required");
+  }
+
+  const user = await User.findOne(userQuery).select(
+    "+emailVerificationOtpHash +emailVerificationOtpExpires +emailVerificationOtpAttempts"
+  );
+
+  if (!user) {
+    throw new AppError(httpStatus.NOT_FOUND, "Account not found");
+  }
+
+  if (user.isEmailVerified) {
+    const guestClaimResult = await claimGuestResourcesIfExists(user._id, user.email);
+    return {
+      verified: true,
+      alreadyVerified: true,
+      user: sanitizeUserForResponse(user),
+      guestClaimResult,
+    };
+  }
+
+  if (!user.emailVerificationOtpHash || !user.emailVerificationOtpExpires) {
+    throw new AppError(
+      httpStatus.BAD_REQUEST,
+      "No active verification code found. Please request a new code."
+    );
+  }
+
+  if (user.emailVerificationOtpExpires < new Date()) {
+    throw new AppError(
+      httpStatus.BAD_REQUEST,
+      "Verification code has expired. Please request a new code."
+    );
+  }
+
+  if ((user.emailVerificationOtpAttempts || 0) >= EMAIL_OTP_MAX_ATTEMPTS) {
+    await User.findByIdAndUpdate(user._id, {
+      emailVerificationOtpHash: null,
+      emailVerificationOtpExpires: null,
+    });
+    throw new AppError(
+      httpStatus.TOO_MANY_REQUESTS,
+      "Too many invalid attempts. Please request a new verification code."
+    );
+  }
+
+  const submittedHash = hashToken(normalizedOtp);
+  const hashBuffer = Buffer.from(user.emailVerificationOtpHash, "hex");
+  const submittedBuffer = Buffer.from(submittedHash, "hex");
+  const isMatch =
+    hashBuffer.length === submittedBuffer.length &&
+    crypto.timingSafeEqual(hashBuffer, submittedBuffer);
+
+  if (!isMatch) {
+    const nextAttempts = (user.emailVerificationOtpAttempts || 0) + 1;
+    await User.findByIdAndUpdate(user._id, {
+      emailVerificationOtpAttempts: nextAttempts,
+      ...(nextAttempts >= EMAIL_OTP_MAX_ATTEMPTS
+        ? { emailVerificationOtpHash: null, emailVerificationOtpExpires: null }
+        : {}),
+    });
+    throw new AppError(httpStatus.BAD_REQUEST, "Invalid verification code. Please try again.");
+  }
+
+  const updatedUser = await User.findByIdAndUpdate(
+    user._id,
+    {
+      isEmailVerified: true,
+      emailVerificationOtpHash: null,
+      emailVerificationOtpExpires: null,
+      emailVerificationOtpAttempts: 0,
+    },
+    { new: true }
+  );
+
+  logger.info(`Email verified via 6-digit OTP for user ${user._id}`);
+
+  // Claim eligible guest orders & tags now that email is verified
+  const guestClaimResult = await claimGuestResourcesIfExists(updatedUser._id, updatedUser.email);
+
+  return {
+    verified: true,
+    alreadyVerified: false,
+    user: sanitizeUserForResponse(updatedUser),
+    guestClaimResult,
+  };
+};
+
+/**
+ * Resend a fresh 6-digit verification OTP with a 60-second cooldown.
+ */
+const resendEmailVerificationOtp = async ({ userId = null, email = null }) => {
+  let userQuery = null;
+  if (userId) {
+    userQuery = { _id: userId, isDeleted: { $ne: true } };
+  } else if (email) {
+    userQuery = { email: String(email).toLowerCase().trim(), isDeleted: { $ne: true } };
+  } else {
+    throw new AppError(httpStatus.BAD_REQUEST, "Authentication or email is required");
+  }
+
+  const user = await User.findOne(userQuery).select("+emailVerificationLastSentAt");
+
+  if (!user) {
+    throw new AppError(httpStatus.NOT_FOUND, "Account not found");
+  }
+
+  if (user.isEmailVerified) {
+    return { sent: false, alreadyVerified: true };
+  }
+
+  if (user.emailVerificationLastSentAt) {
+    const elapsed = Date.now() - new Date(user.emailVerificationLastSentAt).getTime();
+    if (elapsed < EMAIL_OTP_RESEND_COOLDOWN_MS) {
+      const waitSeconds = Math.ceil((EMAIL_OTP_RESEND_COOLDOWN_MS - elapsed) / 1000);
+      throw new AppError(
+        httpStatus.TOO_MANY_REQUESTS,
+        `Please wait ${waitSeconds} seconds before requesting another verification code.`
+      );
+    }
+  }
+
+  await sendEmailVerificationOtp(user);
+  return { sent: true, alreadyVerified: false };
+};
+
+// ===============================
 // EXPORTS
 // ===============================
 
@@ -1056,6 +1275,9 @@ export default {
   registerUser,
   loginUser,
   handleSocialLogin,
+  sendEmailVerificationOtp,
+  verifyEmailOtp,
+  resendEmailVerificationOtp,
   getMe,
   refreshAccessToken,
   logout,

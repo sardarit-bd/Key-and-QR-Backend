@@ -5,6 +5,9 @@ import Tag from "../tag/tag.model.js";
 import User from "../../models/user.model.js";
 
 
+const escapeRegex = (str = "") =>
+    String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 class GuestAccountClaimService {
     /**
      * ✅ Claim all guest resources for a user
@@ -92,10 +95,11 @@ class GuestAccountClaimService {
      * - Not already claimed
      */
     async findGuestOrdersByEmail(email) {
+        const escapedEmail = escapeRegex(String(email || "").trim());
         return Order.find({
             isGuestOrder: true,
             user: null,
-            "guestCustomer.email": { $regex: new RegExp(`^${email}$`, 'i') },
+            "guestCustomer.email": { $regex: new RegExp(`^${escapedEmail}$`, 'i') },
         })
         .populate("product")
         .populate("assignedTag")
@@ -253,10 +257,11 @@ class GuestAccountClaimService {
      * Used for onboarding/notification
      */
     async hasGuestResources(email) {
+        const escapedEmail = escapeRegex(String(email || "").trim());
         const count = await Order.countDocuments({
             isGuestOrder: true,
             user: null,
-            "guestCustomer.email": { $regex: new RegExp(`^${email}$`, 'i') },
+            "guestCustomer.email": { $regex: new RegExp(`^${escapedEmail}$`, 'i') },
         });
         return count > 0;
     }

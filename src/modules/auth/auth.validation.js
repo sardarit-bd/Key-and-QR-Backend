@@ -34,7 +34,25 @@ export const loginValidationSchema = Joi.object({
     "string.empty": "Password is required",
     "any.required": "Password is required",
   }),
-});
+  tagCode: Joi.string().trim().allow("", null).optional(),
+}).options({ stripUnknown: true });
+
+export const verifyEmailValidationSchema = Joi.object({
+  otp: Joi.string()
+    .trim()
+    .pattern(/^\d{6}$/)
+    .required()
+    .messages({
+      "string.pattern.base": "Verification code must be a 6-digit number",
+      "string.empty": "Verification code is required",
+      "any.required": "Verification code is required",
+    }),
+  email: Joi.string().trim().email().optional(),
+}).options({ stripUnknown: true });
+
+export const resendVerificationValidationSchema = Joi.object({
+  email: Joi.string().trim().email().optional(),
+}).options({ stripUnknown: true });
 
 export const refreshTokenValidationSchema = Joi.object({
   refreshToken: Joi.string().required().messages({
