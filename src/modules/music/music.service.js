@@ -85,7 +85,7 @@ const destroyCloudinaryAudio = async (publicId, resourceType = "video") => {
  */
 const countReferencingQuotes = async (asset) => {
   const conditions = [
-    { musicAsset: asset._id },
+    { musicAssetIds: asset._id },
     { "editorData.desktop.elements.audioData.musicAssetId": asset._id.toString() },
     { "editorData.mobile.elements.audioData.musicAssetId": asset._id.toString() },
     { "editorData.elements.audioData.musicAssetId": asset._id.toString() },
