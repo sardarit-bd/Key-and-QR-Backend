@@ -165,7 +165,8 @@ router.post(
                   amountTotalCents,
                   currency,
                   sessionId: session.id,
-                  source: eventType,
+                  source: "webhook",
+                  eventType,
                   eventId,
                 }
               );
@@ -254,7 +255,8 @@ router.post(
                     ? paymentIntent.amount_received
                     : paymentIntent.amount,
                 currency: paymentIntent.currency || undefined,
-                source: eventType,
+                source: "webhook",
+                eventType,
                 eventId,
               }
             );

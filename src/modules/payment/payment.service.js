@@ -260,14 +260,18 @@ class PaymentService {
                     { expand: ["payment_intent"] }
                 );
 
-                // Verify session belongs to this exact Order
+                // Verify session metadata.orderId exists and matches this exact Order
+                const sessionOrderId = checkoutSession.metadata?.orderId;
                 if (
-                    checkoutSession.metadata?.orderId &&
-                    checkoutSession.metadata.orderId.toString() !== orderId.toString()
+                    !sessionOrderId ||
+                    sessionOrderId.toString() !== orderId.toString()
                 ) {
+                    logger.warn(
+                        `[PaymentReconciliation] Rejected Stripe session for order ${orderId}: missing or mismatched metadata.orderId (source: ${source})`
+                    );
                     throw new AppError(
                         httpStatus.BAD_REQUEST,
-                        "Stripe session does not match this order",
+                        "Stripe session metadata.orderId is missing or does not match this order",
                         "PAYMENT_ORDER_MISMATCH"
                     );
                 }
@@ -307,6 +311,10 @@ class PaymentService {
                             sessionId: checkoutSession.id,
                             source,
                         }
+                    );
+
+                    logger.info(
+                        `[PaymentReconciliation] Order ${orderId} reconciled as PAID via Checkout Session (source: ${source})`
                     );
 
                     const updated = await orderService.getOrderById(orderId);
@@ -445,6 +453,9 @@ class PaymentService {
                             currency: paymentIntent.currency || undefined,
                             source,
                         }
+                    );
+                    logger.info(
+                        `[PaymentReconciliation] Order ${orderId} reconciled as PAID via PaymentIntent (source: ${source})`
                     );
                     const updated = await orderService.getOrderById(orderId);
                     return {

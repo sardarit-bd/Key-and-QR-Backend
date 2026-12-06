@@ -1437,15 +1437,28 @@ const confirmPaymentAndAssignTag = async (
         }));
       }
 
+      const rawSource = verification?.source || "stripe_confirmation";
+      const auditSource =
+        rawSource === "customer_status_check" ||
+        rawSource === "scheduled_reconciliation" ||
+        rawSource === "webhook"
+          ? rawSource
+          : rawSource.startsWith("checkout.session.") || rawSource.startsWith("payment_intent.")
+            ? "webhook"
+            : rawSource;
+      const auditNote = verification?.eventType
+        ? `Payment confirmed via Stripe (${auditSource}: ${verification.eventType})`
+        : `Payment confirmed via Stripe (${auditSource})`;
+
       updateData.$push = {
         paymentAuditLog: {
           fromStatus: order.paymentStatus,
           toStatus: PAYMENT_STATUS.SUCCEEDED,
-          source: verification?.source || "stripe_confirmation",
+          source: auditSource,
           eventId: verification?.eventId || null,
           stripeSessionId: verification?.sessionId || order.stripeSessionId || null,
           stripePaymentIntentId: paymentIntentId || null,
-          note: "Payment confirmed via Stripe",
+          note: auditNote,
           at: new Date(),
         },
       };
@@ -1513,7 +1526,7 @@ const confirmPaymentAndAssignTag = async (
       }
 
       logger.info(
-        `✅ Order ${orderId} confirmed as PAID with ${assignedTags.length}/${requiredQty} tags assigned (fulfillmentStatus: ${updateData.fulfillmentStatus})`,
+        `✅ Order ${orderId} confirmed as PAID (source: ${auditSource}) with ${assignedTags.length}/${requiredQty} tags assigned (fulfillmentStatus: ${updateData.fulfillmentStatus})`,
       );
 
       return updatedOrder;
