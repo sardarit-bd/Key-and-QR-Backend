@@ -7,15 +7,18 @@ import subscriptionRepository from "../subscription/subscription.repository.js";
 import streakService from "../streak/streak.service.js";
 import favoriteRepository from "../favorite/favorite.repository.js";
 import ScanHistory from "../scan/scan.model.js";
+import Tag from "../tag/tag.model.js";
 import User from "../../models/user.model.js";
 import { getDayKey, getNextAvailableAt } from "../../utils/dateUtils.js";
 
 // Canonical allowed free category slugs
 const FREE_CATEGORY_SLUGS = ["inspiration", "inspire"];
 
-// Daily limits for the new dashboard quote engine.
-// Kept here (not in subscription.config.js) so the existing ScanHistory
-// flow, which reads subscription.config.js, is NOT affected.
+// Digital-only lifetime trial reveal limit (users without a physical tag or Plus)
+const DIGITAL_TRIAL_LIMIT = 3;
+const ROLLING_24H_MS = 24 * 60 * 60 * 1000;
+
+// Daily limits for the dashboard quote engine.
 const DASHBOARD_DAILY_LIMITS = {
   free: 1,
   subscriber: 3,
@@ -227,16 +230,49 @@ const readAgain = async (receivedQuoteId, userId) => {
   };
 };
 
-// Shared daily-usage resolution used by BOTH the receive engine and the
-// dashboard home API, so the limits stay consistent in one place.
+// Shared daily-usage & digital-trial resolution used by BOTH the receive engine
+// and the dashboard home API, so limits stay consistent in one place.
 const getDailyUsage = async (userId, tz = null) => {
   const plan = await resolvePlan(userId);
+  const isPremium = plan === "subscriber";
   const dailyLimit = DASHBOARD_DAILY_LIMITS[plan];
   const dayKey = getDayKey(tz);
 
-  const usedToday = await receivedQuoteRepository.countToday(userId, dayKey);
-  const remainingToday = Math.max(dailyLimit - usedToday, 0);
-  const isLimitReached = usedToday >= dailyLimit;
+  const [ownedTag, userDoc, latestReceived] = await Promise.all([
+    Tag.findOne({ owner: userId }).select("_id defaultCategory").lean(),
+    User.findById(userId).select("digitalTrialRevealsUsed").lean(),
+    receivedQuoteRepository.getLatestReceivedQuote(userId),
+  ]);
+
+  const hasPhysicalTag = Boolean(ownedTag);
+  const isDigitalOnly = !isPremium && !hasPhysicalTag;
+  const digitalTrialUsed = Number(userDoc?.digitalTrialRevealsUsed || 0);
+  const digitalTrialRemaining = isDigitalOnly
+    ? Math.max(DIGITAL_TRIAL_LIMIT - digitalTrialUsed, 0)
+    : null;
+  const isTrialExhausted = isDigitalOnly && digitalTrialUsed >= DIGITAL_TRIAL_LIMIT;
+
+  let usedToday = 0;
+  let nextAvailableAt = null;
+
+  if (isPremium) {
+    usedToday = await receivedQuoteRepository.countToday(userId, dayKey);
+    if (usedToday >= dailyLimit) {
+      nextAvailableAt = getNextAvailableAt(tz);
+    }
+  } else {
+    // Rolling 24-hour window for Free users (both physical tag & digital trial)
+    const lastReceivedAt = latestReceived?.receivedAt
+      ? new Date(latestReceived.receivedAt)
+      : null;
+    if (lastReceivedAt && Date.now() - lastReceivedAt.getTime() < ROLLING_24H_MS) {
+      usedToday = 1;
+      nextAvailableAt = new Date(lastReceivedAt.getTime() + ROLLING_24H_MS).toISOString();
+    }
+  }
+
+  const remainingToday = isTrialExhausted ? 0 : Math.max(dailyLimit - usedToday, 0);
+  const isLimitReached = isTrialExhausted || usedToday >= dailyLimit;
 
   return {
     plan,
@@ -244,7 +280,15 @@ const getDailyUsage = async (userId, tz = null) => {
     usedToday,
     remainingToday,
     isLimitReached,
-    nextAvailableAt: isLimitReached ? getNextAvailableAt(tz) : null,
+    nextAvailableAt,
+    dayKey,
+    hasPhysicalTag,
+    defaultCategory: ownedTag?.defaultCategory || null,
+    isDigitalOnly,
+    digitalTrialLimit: DIGITAL_TRIAL_LIMIT,
+    digitalTrialUsed,
+    digitalTrialRemaining,
+    isTrialExhausted,
   };
 };
 
@@ -336,14 +380,35 @@ const selectQuoteFromPool = async (userId, categoryId, quoteCategory, cycle) => 
 };
 
 const receiveDashboardQuote = async (userId, categorySlug, tz = null) => {
-  const plan = await resolvePlan(userId);
+  const usage = await getDailyUsage(userId, tz);
+  const plan = usage.plan;
   const isPremium = plan === "subscriber";
-  const dailyLimit = DASHBOARD_DAILY_LIMITS[plan];
-  const dayKey = getDayKey(tz);
+  const dailyLimit = usage.dailyLimit;
+  const dayKey = usage.dayKey;
 
-  // 1. Category lookup
-  const normalizedSlug = (categorySlug === "inspire" || !categorySlug) ? "inspiration" : categorySlug;
-  const category = (await categoryRepository.findBySlug(normalizedSlug)) 
+  // 0. Digital-only lifetime trial enforcement (3 free lifetime reveals)
+  if (usage.isDigitalOnly && usage.isTrialExhausted) {
+    throw new AppError(
+      httpStatus.FORBIDDEN,
+      "You've used all 3 free digital reveals. Continue with MyInspireTag+ or get a physical MyInspireTag!",
+      "DIGITAL_TRIAL_EXHAUSTED"
+    );
+  }
+
+  // 1. Category lookup (support "surprise-me" for Plus, and respect physical tag defaultCategory for Free)
+  const isSurpriseMe =
+    isPremium && typeof categorySlug === "string" && categorySlug.toLowerCase() === "surprise-me";
+
+  let effectiveSlug = categorySlug;
+  if (!isPremium && usage.hasPhysicalTag && usage.defaultCategory && (!categorySlug || FREE_CATEGORY_SLUGS.includes(categorySlug.toLowerCase()))) {
+    effectiveSlug = usage.defaultCategory;
+  }
+
+  const normalizedSlug =
+    isSurpriseMe || effectiveSlug === "inspire" || !effectiveSlug
+      ? "inspiration"
+      : effectiveSlug;
+  const category = (await categoryRepository.findBySlug(normalizedSlug))
     || (await categoryRepository.findBySlug("inspire"));
 
   if (!category) {
@@ -362,18 +427,27 @@ const receiveDashboardQuote = async (userId, categorySlug, tz = null) => {
     );
   }
 
-  const slug = category.slug || normalizedSlug;
-  const quoteCategory = resolveQuoteCategory(slug, isPremium, category);
+  const slug = isSurpriseMe ? "surprise-me" : (category.slug || normalizedSlug);
+  let quoteCategory;
+  if (!isPremium && usage.hasPhysicalTag && usage.defaultCategory && slug.toLowerCase() === usage.defaultCategory.toLowerCase()) {
+    quoteCategory = usage.defaultCategory;
+  } else {
+    quoteCategory = resolveQuoteCategory(slug, isPremium, category);
+  }
 
-  // 2. Daily limit
-  const todayCount = await receivedQuoteRepository.countToday(userId, dayKey);
+  // 2. Daily / rolling 24h limit
+  const todayCount = usage.usedToday;
 
-  if (todayCount >= dailyLimit) {
-    throw new AppError(
+  if (usage.isLimitReached) {
+    const appErr = new AppError(
       httpStatus.TOO_MANY_REQUESTS,
-      "You've reached your daily quote limit. Come back tomorrow!",
+      isPremium
+        ? "You've reached your daily quote limit. Come back tomorrow!"
+        : "Your next quote will be available after 24 hours.",
       "DAILY_LIMIT_REACHED"
     );
+    appErr.nextResetTime = usage.nextAvailableAt || null;
+    throw appErr;
   }
 
   // 2.1. Check if user already scanned a tag today without a ReceivedQuote (Fail-safe bridge)
@@ -388,7 +462,9 @@ const receiveDashboardQuote = async (userId, categorySlug, tz = null) => {
       if (todayScan?.quote && todayScan.quote.isActive !== false) {
         const scanQuote = todayScan.quote;
         const scanQuoteCat = scanQuote.category?.toLowerCase() || "";
-        const isScanInFreePool = FREE_CATEGORY_SLUGS.includes(scanQuoteCat);
+        const isScanInFreePool =
+          FREE_CATEGORY_SLUGS.includes(scanQuoteCat) ||
+          (Boolean(usage.defaultCategory) && scanQuoteCat === usage.defaultCategory.toLowerCase());
 
         // For free users, only bridge if the scan quote belongs to the free category pool
         if (isPremium || isScanInFreePool) {
@@ -470,64 +546,120 @@ const receiveDashboardQuote = async (userId, categorySlug, tz = null) => {
     }
   }
 
-  // 3. No-repeat selection (per category; Inspire pools all active quotes)
+  // 2.2 Atomically reserve a lifetime digital-trial reveal slot before quote selection
+  // Prevents concurrent requests from exceeding DIGITAL_TRIAL_LIMIT (3)
+  let updatedTrialUsed = usage.digitalTrialUsed;
+  let digitalTrialSlotReserved = false;
+  if (usage.isDigitalOnly) {
+    const reservedUser = await User.findOneAndUpdate(
+      {
+        _id: userId,
+        $or: [
+          { digitalTrialRevealsUsed: { $lt: DIGITAL_TRIAL_LIMIT } },
+          { digitalTrialRevealsUsed: { $exists: false } },
+          { digitalTrialRevealsUsed: null },
+        ],
+      },
+      { $inc: { digitalTrialRevealsUsed: 1 } },
+      { new: true }
+    );
+    if (!reservedUser) {
+      const appErr = new AppError(
+        httpStatus.FORBIDDEN,
+        "You've completed your 3 free reveals. Continue with MyInspireTag+ or get a physical tag.",
+        "DIGITAL_TRIAL_EXHAUSTED"
+      );
+      appErr.meta = {
+        isDigitalOnly: true,
+        digitalTrialLimit: DIGITAL_TRIAL_LIMIT,
+        digitalTrialUsed: DIGITAL_TRIAL_LIMIT,
+        digitalTrialRemaining: 0,
+        isTrialExhausted: true,
+      };
+      throw appErr;
+    }
+    digitalTrialSlotReserved = true;
+    updatedTrialUsed = Number(reservedUser.digitalTrialRevealsUsed || 1);
+  }
+
+  // 3. First-reveal Hero Quote preference + no-repeat selection
   const categoryId = category._id;
-  const currentCycle = await receivedQuoteRepository.getCurrentCycle(
-    userId,
-    categoryId
-  );
-
-  let selection = await selectQuoteFromPool(
-    userId,
-    categoryId,
-    quoteCategory,
-    currentCycle
-  );
-
-  if (selection.exhausted) {
-    throw new AppError(
-      httpStatus.NOT_FOUND,
-      "No available quotes in this category right now",
-      "NO_QUOTES_AVAILABLE"
-    );
-  }
-
-  if (!selection.quote) {
-    // Cycle complete — restart with a fresh cycle
-    selection = await selectQuoteFromPool(
+  let selection;
+  let receivedQuote;
+  try {
+    const currentCycle = await receivedQuoteRepository.getCurrentCycle(
       userId,
-      categoryId,
-      quoteCategory,
-      selection.cycle
+      categoryId
     );
-  }
 
-  if (!selection.quote) {
-    throw new AppError(
-      httpStatus.NOT_FOUND,
-      "No available quotes in this category right now",
-      "NO_QUOTES_AVAILABLE"
-    );
-  }
+    selection = { quote: null, cycle: currentCycle };
+    const isFirstEverDigitalReveal = usage.isDigitalOnly && updatedTrialUsed === 1;
+    if (isFirstEverDigitalReveal) {
+      const heroQuote = await quoteRepository.getHeroQuoteByCategory(quoteCategory, []);
+      if (heroQuote) {
+        selection = { quote: heroQuote, cycle: currentCycle };
+      }
+    }
 
-  // 4. Persist
-  const receivedQuote = await receivedQuoteRepository.createReceivedQuote({
-    user: userId,
-    quote: selection.quote._id,
-    category: categoryId,
-    categorySlug: category.slug,
-    receivedAt: new Date(),
-    source: "dashboard",
-    dayKey,
-    isRead: false,
-    isFavoriteSnapshot: false,
-    cycle: selection.cycle,
-    metadata: {
-      plan,
+    if (!selection.quote) {
+      selection = await selectQuoteFromPool(
+        userId,
+        categoryId,
+        quoteCategory,
+        currentCycle
+      );
+    }
+
+    if (selection.exhausted) {
+      throw new AppError(
+        httpStatus.NOT_FOUND,
+        "No available quotes in this category right now",
+        "NO_QUOTES_AVAILABLE"
+      );
+    }
+
+    if (!selection.quote) {
+      // Cycle complete — restart with a fresh cycle
+      selection = await selectQuoteFromPool(
+        userId,
+        categoryId,
+        quoteCategory,
+        selection.cycle
+      );
+    }
+
+    if (!selection.quote) {
+      throw new AppError(
+        httpStatus.NOT_FOUND,
+        "No available quotes in this category right now",
+        "NO_QUOTES_AVAILABLE"
+      );
+    }
+
+    // 4. Persist
+    receivedQuote = await receivedQuoteRepository.createReceivedQuote({
+      user: userId,
+      quote: selection.quote._id,
+      category: categoryId,
       categorySlug: category.slug,
-      quoteCategory: Array.isArray(quoteCategory) ? quoteCategory.join(",") : (quoteCategory || "inspire"),
-    },
-  });
+      receivedAt: new Date(),
+      source: "dashboard",
+      dayKey,
+      isRead: false,
+      isFavoriteSnapshot: false,
+      cycle: selection.cycle,
+      metadata: {
+        plan,
+        categorySlug: category.slug,
+        quoteCategory: Array.isArray(quoteCategory) ? quoteCategory.join(",") : (quoteCategory || "inspire"),
+      },
+    });
+  } catch (err) {
+    if (digitalTrialSlotReserved) {
+      await User.findByIdAndUpdate(userId, { $inc: { digitalTrialRevealsUsed: -1 } }).catch(() => {});
+    }
+    throw err;
+  }
 
   // 5. Streak — only after the quote is successfully saved.
   // Increases once per day, driven exclusively by new dashboard receives.
@@ -572,6 +704,12 @@ const receiveDashboardQuote = async (userId, categorySlug, tz = null) => {
     receivedAt: receivedQuote.receivedAt,
     remainingToday,
     dailyLimit,
+    usedToday: todayCount + 1,
+    isDigitalOnly: usage.isDigitalOnly,
+    digitalTrialLimit: DIGITAL_TRIAL_LIMIT,
+    digitalTrialUsed: updatedTrialUsed,
+    digitalTrialRemaining: usage.isDigitalOnly ? Math.max(DIGITAL_TRIAL_LIMIT - updatedTrialUsed, 0) : null,
+    isTrialExhausted: usage.isDigitalOnly && updatedTrialUsed >= DIGITAL_TRIAL_LIMIT,
     streak: streak
       ? {
           current: streak.current,

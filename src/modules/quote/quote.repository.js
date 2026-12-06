@@ -111,6 +111,48 @@ const toggleActive = async (id) => {
   );
 };
 
+/**
+ Toggle Hero Quote (First Reveal)
+ */
+const toggleHero = async (id) => {
+  const quote = await Quote.findById(id);
+  if (!quote) return null;
+
+  return Quote.findByIdAndUpdate(
+    id,
+    { isHero: !quote.isHero },
+    { new: true }
+  );
+};
+
+/**Get random Hero quote for first reveal (with optional category + excludeIds)*/
+const getHeroQuoteByCategory = async (category = null, excludeIds = []) => {
+  const filter = { isActive: true, isHero: true, isPersonalGift: { $ne: true } };
+
+  if (category) {
+    if (Array.isArray(category)) {
+      filter.category = {
+        $in: category.map((c) => new RegExp(`^${c}$`, "i")),
+      };
+    } else if (category instanceof RegExp) {
+      filter.category = category;
+    } else {
+      filter.category = { $regex: new RegExp(`^${category}$`, "i") };
+    }
+  }
+
+  if (excludeIds.length > 0) {
+    filter._id = { $nin: excludeIds };
+  }
+
+  const quotes = await Quote.aggregate([
+    { $match: filter },
+    { $sample: { size: 1 } },
+  ]);
+
+  return quotes[0] || null;
+};
+
 /**Get random quote (with optional category + excludeIds)*/
 const getRandomQuoteByCategory = async (category = null, excludeIds = []) => {
   const filter = { isActive: true, isPersonalGift: { $ne: true } };
@@ -165,6 +207,8 @@ export default {
   updateQuote,
   deleteQuote,
   toggleActive,
+  toggleHero,
+  getHeroQuoteByCategory,
   getRandomQuoteByCategory,
   countActiveQuotes,
 };

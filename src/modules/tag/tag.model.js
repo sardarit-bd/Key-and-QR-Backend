@@ -55,6 +55,29 @@ const tagSchema = new mongoose.Schema(
       index: true,
       trim: true,
     },
+
+    // Workstream 03: First-scan category, Hero first-reveal tracking, and Gift ceremony state
+    defaultCategory: {
+      type: String,
+      default: null,
+      trim: true,
+      lowercase: true,
+    },
+
+    firstRevealCompleted: {
+      type: Boolean,
+      default: false,
+    },
+
+    giftOpenedAt: {
+      type: Date,
+      default: null,
+    },
+
+    lastRevealedAt: {
+      type: Date,
+      default: null,
+    },
   },
   { timestamps: true }
 );

@@ -283,6 +283,19 @@ const toggleQuoteActive = async (id) => {
 };
 
 /**
+ Toggle hero quote (First Reveal)
+ */
+const toggleQuoteHero = async (id) => {
+  const quote = await quoteRepository.findById(id);
+
+  if (!quote) {
+    throw new AppError(httpStatus.NOT_FOUND, "Quote not found");
+  }
+
+  return quoteRepository.toggleHero(id);
+};
+
+/**
  Get random quote
  */
 const getRandomQuote = async (category = null) => {
@@ -298,5 +311,6 @@ export default {
   updateQuote,
   deleteQuote,
   toggleQuoteActive,
+  toggleQuoteHero,
   getRandomQuote,
 };

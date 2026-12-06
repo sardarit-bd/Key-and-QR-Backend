@@ -129,6 +129,17 @@ const toggleQuoteActive = catchAsync(async (req, res) => {
   });
 });
 
+const toggleQuoteHero = catchAsync(async (req, res) => {
+  const result = await quoteService.toggleQuoteHero(req.params.id);
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: `Quote ${result.isHero ? "marked as Hero Quote" : "removed from Hero Quotes"} successfully`,
+    data: result,
+  });
+});
+
 // Get random quote by category
 const getRandomQuote = catchAsync(async (req, res) => {
   const category = req.query.category || "random";
@@ -231,5 +242,6 @@ export default {
   updateQuote,
   deleteQuote,
   toggleQuoteActive,
+  toggleQuoteHero,
   getRandomQuote,
 };

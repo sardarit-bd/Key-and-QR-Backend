@@ -57,6 +57,13 @@ router.patch(
   quoteController.toggleQuoteActive
 );
 
+router.patch(
+  "/:id/toggle-hero",
+  auth(),
+  roleMiddleware(roles.ADMIN, roles.MODERATOR),
+  quoteController.toggleQuoteHero
+);
+
 router.delete(
   "/:id",
   auth(),

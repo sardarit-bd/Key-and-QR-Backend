@@ -52,6 +52,19 @@ const revealTag = catchAsync(async (req, res) => {
     });
 });
 
+// Mark gifted tag message as opened (does NOT consume or replace normal quote)
+const markGiftOpened = catchAsync(async (req, res) => {
+    const { tagCode } = req.params;
+    const result = await scanService.markGiftOpened(tagCode);
+
+    sendResponse(res, {
+        statusCode: httpStatus.OK,
+        success: true,
+        message: "Gift message opened",
+        data: result,
+    });
+});
+
 // Unlock tag (existing - kept for backward compatibility)
 const unlockTag = catchAsync(async (req, res) => {
     const { tagCode } = req.params;
@@ -135,6 +148,7 @@ const getUserScanStats = catchAsync(async (req, res) => {
 export default {
     publicScan,
     revealTag,
+    markGiftOpened,
     unlockTag,
     getLastUnlock,
     getUserScanHistory,

@@ -91,6 +91,12 @@ const quoteSchema = new mongoose.Schema(
       index: true,
     },
 
+    isHero: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+
     editorData: {
       type: mongoose.Schema.Types.Mixed,
       default: null,

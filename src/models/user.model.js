@@ -100,6 +100,12 @@ const userSchema = new mongoose.Schema(
       default: "free",
     },
 
+    digitalTrialRevealsUsed: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
     passwordResetToken: {
       type: String,
       default: null,
