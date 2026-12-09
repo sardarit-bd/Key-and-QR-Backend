@@ -257,7 +257,7 @@ const orderSchema = new mongoose.Schema(
 
         giftStatus: {
             type: String,
-            enum: ["none", "pending_claim", "claimed"],
+            enum: ["none", "pending_claim", "partially_claimed", "claimed"],
             default: "none",
         },
 
@@ -327,6 +327,7 @@ const orderSchema = new mongoose.Schema(
             type: String,
             enum: [
                 "pending",
+                "partially_assigned",
                 "assigned",
                 "shipped",
                 "delivered",

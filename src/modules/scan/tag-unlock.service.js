@@ -339,18 +339,21 @@ const publicUnlock = async (tagCode, user = null, tzOrReq = null) => {
     // Read-only preview: do NOT mutate tag.isActivated on GET requests.
     // Activation happens on explicit POST /scan/reveal/:tagCode or POST /tags/activate/:tagCode.
 
-    // Resolve minimal safe gift claim metadata
+    // Resolve minimal safe gift claim metadata (never expose buyer PII)
+    const authUserId = user?.userId || user?._id || user?.id || null;
     let giftInfo = null;
     let orderDoc = null;
     if (tag.assignedOrderId) {
         try {
-            orderDoc = await Order.findById(tag.assignedOrderId).select("purchaseType giftStatus paymentStatus");
+            orderDoc = await Order.findById(tag.assignedOrderId).select("purchaseType giftStatus paymentStatus user");
             if (orderDoc && orderDoc.purchaseType === "gift") {
+                const isBuyer = Boolean(authUserId && orderDoc.user && orderDoc.user.toString() === authUserId.toString());
                 giftInfo = {
                     isGift: true,
                     orderId: orderDoc._id.toString(),
-                    giftStatus: orderDoc.giftStatus || "pending_claim",
-                    isClaimable: !tag.owner && orderDoc.giftStatus !== "claimed" && orderDoc.paymentStatus === "paid",
+                    giftStatus: tag.owner ? "claimed" : (orderDoc.giftStatus || "pending_claim"),
+                    isBuyer,
+                    isClaimable: !tag.owner && orderDoc.paymentStatus === "paid" && !isBuyer,
                 };
             }
         } catch (e) {
@@ -359,8 +362,8 @@ const publicUnlock = async (tagCode, user = null, tzOrReq = null) => {
     }
 
     const { giftQuote, giftDedication } = await resolveGiftDedication(tag);
-    const targetUserId = user?.userId || user?._id || user?.id || (tag.owner ? tag.owner.toString() : null);
-    const isTagClaimed = Boolean(tag.owner || giftInfo?.giftStatus === "claimed" || orderDoc?.giftStatus === "claimed");
+    const targetUserId = authUserId || (tag.owner ? tag.owner.toString() : null);
+    const isTagClaimed = Boolean(tag.owner);
 
     let hasViewedDedication = false;
     if (giftQuote?._id && targetUserId) {
@@ -373,8 +376,6 @@ const publicUnlock = async (tagCode, user = null, tzOrReq = null) => {
     const isOwner = Boolean(user && tag.owner && tag.owner.toString() === (user._id || user.id || user.userId)?.toString());
     // Gifted first-scan ceremony is strictly separate from normal quote reveal quota
     const giftCeremonyPending = Boolean(giftDedication && !tag.giftOpenedAt && (!isTagClaimed || !isAlreadyOwned));
-
-    const authUserId = user?.userId || user?._id || user?.id || null;
 
     // Resolve user tier and daily limit (free: 1 per rolling 24h, subscriber: 3/day).
     let isSubscriber = false;
@@ -588,26 +589,29 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
         if (activated) tag = activated;
     }
 
-    // Resolve gift info
+    // Resolve gift info (never expose buyer PII)
+    const authUserId = user?.userId || user?._id || user?.id || null;
     let giftInfo = null;
     let orderDoc = null;
     if (tag.assignedOrderId) {
         try {
-            orderDoc = await Order.findById(tag.assignedOrderId).select("purchaseType giftStatus paymentStatus");
+            orderDoc = await Order.findById(tag.assignedOrderId).select("purchaseType giftStatus paymentStatus user");
             if (orderDoc && orderDoc.purchaseType === "gift") {
+                const isBuyer = Boolean(authUserId && orderDoc.user && orderDoc.user.toString() === authUserId.toString());
                 giftInfo = {
                     isGift: true,
                     orderId: orderDoc._id.toString(),
-                    giftStatus: orderDoc.giftStatus || "pending_claim",
-                    isClaimable: !tag.owner && orderDoc.giftStatus !== "claimed" && orderDoc.paymentStatus === "paid",
+                    giftStatus: tag.owner ? "claimed" : (orderDoc.giftStatus || "pending_claim"),
+                    isBuyer,
+                    isClaimable: !tag.owner && orderDoc.paymentStatus === "paid" && !isBuyer,
                 };
             }
         } catch (e) {}
     }
 
     const { giftQuote, giftDedication } = await resolveGiftDedication(tag);
-    const targetUserId = user?.userId || user?._id || user?.id || (tag.owner ? tag.owner.toString() : null);
-    const isTagClaimed = Boolean(tag.owner || giftInfo?.giftStatus === "claimed" || orderDoc?.giftStatus === "claimed");
+    const targetUserId = authUserId || (tag.owner ? tag.owner.toString() : null);
+    const isTagClaimed = Boolean(tag.owner);
 
     let hasViewedDedication = false;
     if (giftQuote?._id && targetUserId) {
@@ -622,7 +626,6 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
 
     // Resolve tier & limits (only authenticated users obtain subscriber quota)
     let isSubscriber = false;
-    const authUserId = user?.userId || user?._id || user?.id || null;
     if (authUserId) {
         try {
             const activeSubs = await subscriptionRepository.findActiveSubscriptionsByUser(authUserId);
