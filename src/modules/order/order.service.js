@@ -230,6 +230,39 @@ export const getOrderTagIds = async (orderId, orderDoc = null) => {
   return Array.from(tagIds);
 };
 
+/**
+ * Resolve total required physical tag count for an order (multi-item or legacy quantity).
+ */
+const getOrderRequiredQty = (order) => {
+  if (order?.items && order.items.length > 0) {
+    return order.items.reduce((sum, item) => sum + (item.quantity || 1), 0);
+  }
+  return order?.quantity || 1;
+};
+
+/**
+ * Derive accurate fulfillmentStatus from tagAssignmentStatus.
+ */
+const resolveFulfillmentStatusForAssignment = (tagAssignmentStatus) => {
+  if (tagAssignmentStatus === "complete") return "assigned";
+  if (tagAssignmentStatus === "partial") return "partially_assigned";
+  return "pending";
+};
+
+/**
+ * Single source of truth for Tag.owner when assigning a physical tag to an order:
+ * - Gift orders: ALWAYS null until the intended recipient explicitly claims the tag.
+ * - Unpaid/non-paid orders: ALWAYS null (payment must be verified first).
+ * - Paid personal orders with a logged-in buyer: order.user.
+ * - Paid guest personal orders: null until claimed after email verification.
+ */
+const resolveTagOwnerForOrder = (order) => {
+  if (!order) return null;
+  if (order.purchaseType === "gift") return null;
+  if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) return null;
+  return order.user || null;
+};
+
 // ============================================================
 // HELPER: Centralized & Atomic Inventory Management
 // ============================================================
@@ -1382,8 +1415,9 @@ const confirmPaymentAndAssignTag = async (
               }
             }
 
-            // If purchaser has an active subscription/premium status, elevate newly assigned tags
-            if (order.user && assignedTags.length > 0) {
+            // If purchaser has an active subscription/premium status AND owns the assigned tags
+            // (i.e. personal order, not an unclaimed gift tag), elevate newly assigned tags
+            if (tagOwner && order.user && assignedTags.length > 0) {
               const buyerUser = await User.findById(order.user).session(session).lean();
               if (buyerUser?.isPremium || buyerUser?.subscriptionTier === "subscriber") {
                 await Tag.updateMany(
@@ -1412,8 +1446,7 @@ const confirmPaymentAndAssignTag = async (
         isStockDeducted: true,
         stockDeductedAt: order.stockDeductedAt || new Date(),
         tagAssignmentStatus,
-        fulfillmentStatus:
-          tagAssignmentStatus === "complete" ? "assigned" : "pending",
+        fulfillmentStatus: resolveFulfillmentStatusForAssignment(tagAssignmentStatus),
       };
 
       if (order.purchaseType === "gift") {
@@ -1610,7 +1643,17 @@ const confirmPaymentAndAssignTag = async (
 };
 
 /**
- * Claim Gift Order
+ * Claim Gift Order (Atomic, Per-Tag, Buyer-Isolated)
+ *
+ * Security & Ownership Rules:
+ * - Only PAID gift orders can be claimed.
+ * - The original buyer (order.user) cannot accidentally claim a gift intended for a recipient.
+ * - Local recipient accounts must have verified their email before claiming.
+ * - Multi-unit gift orders claim ONLY the specific scanned physical tag (never all tags at once).
+ * - Uses atomic conditional update `{ _id: targetTagId, owner: null, isActive: true }` so
+ *   concurrent claim attempts cannot create conflicting ownership.
+ * - Idempotent if the same recipient retries claiming the same tag they already own.
+ * - Returns 409 Conflict if another user already owns the tag.
  */
 const claimGiftOrder = async (orderId, userId, tagCode = null) => {
   const session = await mongoose.startSession();
@@ -1632,14 +1675,27 @@ const claimGiftOrder = async (orderId, userId, tagCode = null) => {
         throw new AppError(httpStatus.BAD_REQUEST, "Gift order is not paid yet");
       }
 
-      if (order.giftStatus === "claimed") {
+      // Prevent buyer from accidentally claiming a gift tag intended for another recipient
+      if (order.user && order.user.toString() === userId.toString()) {
         throw new AppError(
-          httpStatus.BAD_REQUEST,
-          "This gift has already been claimed",
+          httpStatus.FORBIDDEN,
+          "The gift buyer cannot claim a gift tag intended for a recipient",
         );
       }
 
-      // ✅ Get all tags from order safely
+      const recipientUser = await User.findById(userId).session(session).lean();
+      if (!recipientUser) {
+        throw new AppError(httpStatus.NOT_FOUND, "Recipient account not found");
+      }
+
+      if (recipientUser.provider === "local" && recipientUser.isEmailVerified === false) {
+        throw new AppError(
+          httpStatus.FORBIDDEN,
+          "Please verify your email address before claiming this gift tag",
+        );
+      }
+
+      // ✅ Get all tags assigned to this gift order
       const allTags = await getOrderTagIds(orderId, order);
       if (!allTags || allTags.length === 0) {
         throw new AppError(
@@ -1648,80 +1704,99 @@ const claimGiftOrder = async (orderId, userId, tagCode = null) => {
         );
       }
 
-      // ✅ Verify physical tagCode to prevent IDOR attacks
+      // ✅ Identify the single target physical tag (prevents IDOR & multi-tag theft)
       const normalizedTagCode = typeof tagCode === "string" ? tagCode.trim() : null;
-      let primaryTagId = allTags[0];
+      let targetTagId = allTags[0];
 
       if (normalizedTagCode) {
-        const matchedTag = await Tag.findOne({ tagCode: normalizedTagCode }).session(session);
+        const matchedTag = await Tag.findOne({ tagCode: normalizedTagCode, isActive: true }).session(session);
         if (!matchedTag || !allTags.includes(matchedTag._id.toString())) {
           throw new AppError(
             httpStatus.FORBIDDEN,
             "Invalid tag code for this gift order",
           );
         }
-        primaryTagId = matchedTag._id.toString();
-      } else {
-        // Fallback safeguard: If tagCode is optionally omitted by a legacy client request,
-        // safely default to that single tag if the order only contains a single tag.
-        // Otherwise, if multiple tags exist, require a matching tagCode and throw 403 Forbidden.
-        if (allTags.length > 1) {
-          throw new AppError(
-            httpStatus.FORBIDDEN,
-            "Tag code is required to claim this gift order with multiple tags",
-          );
-        }
+        targetTagId = matchedTag._id.toString();
+      } else if (allTags.length > 1) {
+        throw new AppError(
+          httpStatus.FORBIDDEN,
+          "Tag code is required to claim a tag from a gift order with multiple tags",
+        );
       }
 
-      const recipientUser = await User.findById(userId).session(session).lean();
       const isRecipientSubscriber = Boolean(
         recipientUser?.isPremium || recipientUser?.subscriptionTier === "subscriber"
       );
 
-      // ✅ Claim all tags and assign to recipient
-      for (const tagId of allTags) {
-        const tag = await Tag.findById(tagId).session(session);
-        if (!tag) {
-          throw new AppError(httpStatus.NOT_FOUND, `Tag ${tagId} not found`);
-        }
-        // Allow claim if unowned, already owned by recipient, or assigned to the purchaser
-        if (tag.owner && tag.owner.toString() !== userId.toString() && (!order.user || tag.owner.toString() !== order.user.toString())) {
-          throw new AppError(
-            httpStatus.BAD_REQUEST,
-            `Tag ${tag.tagCode} is already owned by someone`,
-          );
-        }
-        await Tag.findByIdAndUpdate(
-          tag._id,
-          {
+      // ✅ Atomic conditional claim on ONLY the target physical tag
+      const claimedAt = new Date();
+      const claimedTag = await Tag.findOneAndUpdate(
+        { _id: targetTagId, owner: null, isActive: true },
+        {
+          $set: {
             owner: userId,
             isActivated: true,
-            activatedAt: new Date(),
+            activatedAt: claimedAt,
+            giftClaimedAt: claimedAt,
+            giftBuyer: order.user || null,
             ...(isRecipientSubscriber ? { subscriptionType: "subscriber" } : {}),
           },
-          { session, returnDocument: "after" },
-        );
-      }
-
-      const updatedOrder = await Order.findByIdAndUpdate(
-        orderId,
-        {
-          giftStatus: "claimed",
-          giftClaimedBy: userId,
-          giftClaimedAt: new Date(),
         },
         { session, returnDocument: "after" },
       );
 
-      // Also associate recipientUser and physical tag on any gift Quote for this order
+      if (!claimedTag) {
+        const existingTag = await Tag.findById(targetTagId).session(session);
+        if (!existingTag || !existingTag.isActive) {
+          throw new AppError(httpStatus.NOT_FOUND, "Gift tag not found or inactive");
+        }
+        // Idempotent: same recipient retrying claim on the tag they already own
+        if (existingTag.owner && existingTag.owner.toString() === userId.toString()) {
+          return order;
+        }
+        throw new AppError(
+          httpStatus.CONFLICT,
+          "This gift tag has already been claimed by another user",
+        );
+      }
+
+      // Compute accurate order-level gift claim status across all assigned tags
+      const claimedTagCount = await Tag.countDocuments({
+        _id: { $in: allTags },
+        owner: { $ne: null },
+      }).session(session);
+
+      const nextGiftStatus =
+        claimedTagCount >= allTags.length
+          ? "claimed"
+          : claimedTagCount > 0
+            ? "partially_claimed"
+            : "pending_claim";
+
+      const updatedOrder = await Order.findByIdAndUpdate(
+        orderId,
+        {
+          giftStatus: nextGiftStatus,
+          giftClaimedBy: order.giftClaimedBy || userId,
+          giftClaimedAt: order.giftClaimedAt || claimedAt,
+        },
+        { session, returnDocument: "after" },
+      );
+
+      // Associate recipientUser and physical tag on gift Quote matching this tag (or unassigned gift quote)
       await Quote.updateMany(
-        { order: orderId },
-        { recipientUser: userId, tag: primaryTagId || allTags[0] || null }
+        {
+          order: orderId,
+          $or: [{ tag: targetTagId }, { tag: null }],
+        },
+        { recipientUser: userId, tag: targetTagId },
       ).session(session);
 
       // Immediately insert an initial ReceivedQuote record for the recipient user
       try {
-        const giftQuote = await Quote.findOne({ order: orderId, isGift: true }).session(session);
+        const giftQuote =
+          (await Quote.findOne({ order: orderId, tag: targetTagId, isGift: true }).session(session)) ||
+          (await Quote.findOne({ order: orderId, isGift: true }).session(session));
         if (giftQuote) {
           const existingReceived = await ReceivedQuote.findOne({
             user: userId,
@@ -1737,12 +1812,13 @@ const claimGiftOrder = async (orderId, userId, tagCode = null) => {
                   quote: giftQuote._id,
                   order: orderId,
                   categorySlug: "gift",
-                  receivedAt: new Date(),
+                  receivedAt: claimedAt,
                   source: "personal",
                   dayKey: todayKey,
                   isRead: true,
                   metadata: {
                     orderId: orderId.toString(),
+                    tagId: targetTagId,
                     sourceType: "personal_gift",
                     giftSenderName: giftQuote.giftSenderName || giftQuote.author || null,
                   },
@@ -2007,27 +2083,80 @@ const getAllOrders = async (
 
 /**
  * Get Order Stats (Admin)
+ * Uses a single MongoDB aggregation pipeline instead of loading all Order documents into memory.
  */
 const getOrderStats = async () => {
-  const orders = await Order.find();
+  const [agg] = await Order.aggregate([
+    {
+      $group: {
+        _id: null,
+        total: { $sum: 1 },
+        pending: {
+          $sum: { $cond: [{ $eq: ["$fulfillmentStatus", "pending"] }, 1, 0] },
+        },
+        assigned: {
+          $sum: { $cond: [{ $eq: ["$fulfillmentStatus", "assigned"] }, 1, 0] },
+        },
+        shipped: {
+          $sum: { $cond: [{ $eq: ["$fulfillmentStatus", "shipped"] }, 1, 0] },
+        },
+        delivered: {
+          $sum: { $cond: [{ $eq: ["$fulfillmentStatus", "delivered"] }, 1, 0] },
+        },
+        cancelled: {
+          $sum: { $cond: [{ $eq: ["$fulfillmentStatus", "cancelled"] }, 1, 0] },
+        },
+        returned: {
+          $sum: { $cond: [{ $eq: ["$fulfillmentStatus", "returned"] }, 1, 0] },
+        },
+        paid: {
+          $sum: { $cond: [{ $eq: ["$paymentStatus", "paid"] }, 1, 0] },
+        },
+        unpaid: {
+          $sum: { $cond: [{ $eq: ["$paymentStatus", "pending"] }, 1, 0] },
+        },
+        refunded: {
+          $sum: { $cond: [{ $eq: ["$paymentStatus", "refunded"] }, 1, 0] },
+        },
+        guestOrders: {
+          $sum: { $cond: [{ $eq: ["$isGuestOrder", true] }, 1, 0] },
+        },
+        authenticatedOrders: {
+          $sum: {
+            $cond: [
+              {
+                $or: [
+                  { $eq: ["$isGuestOrder", false] },
+                  { $ne: [{ $ifNull: ["$user", null] }, null] },
+                ],
+              },
+              1,
+              0,
+            ],
+          },
+        },
+      },
+    },
+  ]);
 
-  const stats = {
-    total: orders.length,
-    pending: orders.filter((o) => o.fulfillmentStatus === "pending").length,
-    assigned: orders.filter((o) => o.fulfillmentStatus === "assigned").length,
-    shipped: orders.filter((o) => o.fulfillmentStatus === "shipped").length,
-    delivered: orders.filter((o) => o.fulfillmentStatus === "delivered").length,
-    cancelled: orders.filter((o) => o.fulfillmentStatus === "cancelled").length,
-    returned: orders.filter((o) => o.fulfillmentStatus === "returned").length,
-    paid: orders.filter((o) => o.paymentStatus === "paid").length,
-    unpaid: orders.filter((o) => o.paymentStatus === "pending").length,
-    refunded: orders.filter((o) => o.paymentStatus === "refunded").length,
-    guestOrders: orders.filter((o) => o.isGuestOrder === true).length,
-    authenticatedOrders: orders.filter(
-      (o) => o.isGuestOrder === false || o.user !== null,
-    ).length,
-  };
+  if (!agg) {
+    return {
+      total: 0,
+      pending: 0,
+      assigned: 0,
+      shipped: 0,
+      delivered: 0,
+      cancelled: 0,
+      returned: 0,
+      paid: 0,
+      unpaid: 0,
+      refunded: 0,
+      guestOrders: 0,
+      authenticatedOrders: 0,
+    };
+  }
 
+  const { _id, ...stats } = agg;
   return stats;
 };
 
@@ -2176,6 +2305,10 @@ const updateOrder = async (id, payload, session = null, user = null) => {
 
   // ✅ 4. BACKWARD COMPATIBILITY: SINGLE TAG ASSIGNMENT
   if (payload.assignedTag) {
+    if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) {
+      throw new AppError(400, "Cannot assign a tag to an unpaid order");
+    }
+
     const tag = await tagRepository.findById(payload.assignedTag);
 
     if (!tag) {
@@ -2207,20 +2340,24 @@ const updateOrder = async (id, payload, session = null, user = null) => {
       );
     }
 
+    const existingAssignedTagsForManual = order.assignedTags || [];
+
     // Update tag ownership & gift message synchronization
+    // For gift orders, owner MUST remain null until the recipient claims the tag.
     const updateOptions = session ? { session } : {};
+    const resolvedOwner = resolveTagOwnerForOrder(order);
     const tagUpdateFields = {
-      owner: order.user,
-      isActivated: true,
-      activatedAt: new Date(),
+      owner: resolvedOwner,
+      isActivated: Boolean(resolvedOwner),
+      activatedAt: resolvedOwner ? new Date() : null,
       assignedOrderId: id,
     };
     if (order.purchaseType === "gift") {
       if (order.giftOption === "different" && Array.isArray(order.giftMessages) && order.giftMessages.length > 0) {
-        const targetIndex = (existingAssignedTags?.length || 0) + 1;
+        const targetIndex = (existingAssignedTagsForManual.length || 0) + 1;
         const msgEntry =
           order.giftMessages.find((m) => m.tagIndex === targetIndex) ||
-          order.giftMessages[existingAssignedTags?.length || 0];
+          order.giftMessages[existingAssignedTagsForManual.length || 0];
         if (msgEntry?.message && typeof msgEntry.message === "string" && msgEntry.message.trim() !== "") {
           tagUpdateFields.personalMessage = msgEntry.message.trim();
         }
@@ -2235,8 +2372,7 @@ const updateOrder = async (id, payload, session = null, user = null) => {
     );
 
     // Add to order's assigned tags (deduplicate)
-    const existingAssignedTags = order.assignedTags || [];
-    const alreadyExists = existingAssignedTags.some(
+    const alreadyExists = existingAssignedTagsForManual.some(
       (item) =>
         item.tag?._id?.toString() === tag._id.toString() ||
         item.tag?.toString() === tag._id.toString(),
@@ -2244,7 +2380,7 @@ const updateOrder = async (id, payload, session = null, user = null) => {
 
     if (!alreadyExists) {
       payload.assignedTags = [
-        ...existingAssignedTags.map((item) => ({
+        ...existingAssignedTagsForManual.map((item) => ({
           tag: item.tag?._id || item.tag,
           assignedAt: item.assignedAt || new Date(),
           assignedBy: item.assignedBy || "admin",
@@ -3206,12 +3342,12 @@ const addTagToOrder = async (orderId, tagId) => {
   }
 
   if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) {
-    throw new AppError(400, "Cannot approve gift message for an unpaid order");
+    throw new AppError(400, "Cannot assign tags to an unpaid order");
   }
 
   ensureOrderTagsEditable(order);
 
-  const requiredQty = order.quantity || 1;
+  const requiredQty = getOrderRequiredQty(order);
   const existingAssignedTags = order.assignedTags || [];
 
   if (existingAssignedTags.length >= requiredQty) {
@@ -3226,14 +3362,15 @@ const addTagToOrder = async (orderId, tagId) => {
     throw new AppError(400, "This tag is already assigned to this order");
   }
 
-  await ensureTagAvailableForOrder(tagId, orderId, order.user);
+  const resolvedTagOwner = resolveTagOwnerForOrder(order);
+  await ensureTagAvailableForOrder(tagId, orderId, resolvedTagOwner);
 
   const giftMessageToSync =
     order.purchaseType === "gift" && order.giftMessage && typeof order.giftMessage === "string" && order.giftMessage.trim() !== ""
       ? order.giftMessage.trim()
       : null;
 
-  const tag = await tagRepository.assignTagAtomically(tagId, orderId, order.user, giftMessageToSync);
+  const tag = await tagRepository.assignTagAtomically(tagId, orderId, resolvedTagOwner, giftMessageToSync);
 
   if (!tag) {
     throw new AppError(400, "Tag is not available or has already been assigned to another order");
@@ -3257,13 +3394,14 @@ const addTagToOrder = async (orderId, tagId) => {
     requiredQty,
   );
 
-
   const result = await orderRepository.updateOrder(orderId, {
     assignedTags: updatedAssignedTags,
     assignedTag: order.assignedTag || tag._id,
     tagAssignmentStatus,
-    fulfillmentStatus:
-      tagAssignmentStatus === "complete" ? "assigned" : "pending",
+    fulfillmentStatus: resolveFulfillmentStatusForAssignment(tagAssignmentStatus),
+    ...(order.purchaseType === "gift" && order.giftStatus === "none"
+      ? { giftStatus: "pending_claim" }
+      : {}),
   });
 
   // If order has an approved gift quote or is a gift, ensure QuoteAssignment (priority: 100) is linked
@@ -3301,7 +3439,7 @@ const removeTagFromOrder = async (orderId, tagId, session = null) => {
   }
 
   if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) {
-    throw new AppError(400, "Cannot approve gift message for an unpaid order");
+    throw new AppError(400, "Cannot remove tags from an unpaid order");
   }
 
   ensureOrderTagsEditable(order);
@@ -3329,7 +3467,7 @@ const removeTagFromOrder = async (orderId, tagId, session = null) => {
       assignedBy: item.assignedBy || "admin",
     }));
 
-  const requiredQty = order.quantity || 1;
+  const requiredQty = getOrderRequiredQty(order);
 
   const tagAssignmentStatus = buildTagAssignmentStatus(
     updatedAssignedTags.length,
@@ -3340,8 +3478,7 @@ const removeTagFromOrder = async (orderId, tagId, session = null) => {
     assignedTags: updatedAssignedTags,
     assignedTag: updatedAssignedTags[0]?.tag || null,
     tagAssignmentStatus,
-    fulfillmentStatus:
-      tagAssignmentStatus === "complete" ? "assigned" : "pending",
+    fulfillmentStatus: resolveFulfillmentStatusForAssignment(tagAssignmentStatus),
   }, session);
 
   return result;
@@ -3404,7 +3541,7 @@ const replaceOrderTag = async (orderId, oldTagId, newTagId) => {
   }
 
   if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) {
-    throw new AppError(400, "Cannot approve gift message for an unpaid order");
+    throw new AppError(400, "Cannot replace tags for an unpaid order");
   }
 
   ensureOrderTagsEditable(order);
@@ -3428,10 +3565,11 @@ const replaceOrderTag = async (orderId, oldTagId, newTagId) => {
     throw new AppError(404, "Old tag is not assigned to this order");
   }
 
+  const resolvedTagOwner = resolveTagOwnerForOrder(order);
   await ensureTagAvailableForOrder(
     targetNewTagId,
     orderId,
-    order.user,
+    resolvedTagOwner,
   );
 
   await tagRepository.resetTag(targetOldTagId);
@@ -3441,7 +3579,7 @@ const replaceOrderTag = async (orderId, oldTagId, newTagId) => {
       ? order.giftMessage.trim()
       : null;
 
-  const newTag = await tagRepository.assignTagAtomically(targetNewTagId, orderId, order.user, giftMessageToSync);
+  const newTag = await tagRepository.assignTagAtomically(targetNewTagId, orderId, resolvedTagOwner, giftMessageToSync);
 
   if (!newTag) {
     throw new AppError(400, "New tag is not available or has already been assigned to another order");
@@ -3474,13 +3612,12 @@ const replaceOrderTag = async (orderId, oldTagId, newTagId) => {
     ];
   }
 
-  const requiredQty = order.quantity || 1;
+  const requiredQty = getOrderRequiredQty(order);
 
   const tagAssignmentStatus = buildTagAssignmentStatus(
     updatedAssignedTags.length,
     requiredQty,
   );
-
 
   const result = await orderRepository.updateOrder(orderId, {
     assignedTags: updatedAssignedTags,
@@ -3488,8 +3625,7 @@ const replaceOrderTag = async (orderId, oldTagId, newTagId) => {
       ? newTag._id
       : order.assignedTag || updatedAssignedTags[0]?.tag,
     tagAssignmentStatus,
-    fulfillmentStatus:
-      tagAssignmentStatus === "complete" ? "assigned" : "pending",
+    fulfillmentStatus: resolveFulfillmentStatusForAssignment(tagAssignmentStatus),
   });
 
   return result;

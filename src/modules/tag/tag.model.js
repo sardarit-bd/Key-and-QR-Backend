@@ -78,11 +78,24 @@ const tagSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+
+    // Gift recipient claim audit trail (per physical tag)
+    giftClaimedAt: {
+      type: Date,
+      default: null,
+    },
+
+    giftBuyer: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
   },
   { timestamps: true }
 );
 
 tagSchema.index({ createdAt: -1 });
+tagSchema.index({ owner: 1, isActive: 1 });
 tagSchema.index({ isActive: 1, isActivated: 1, owner: 1, assignedOrderId: 1 });
 
 const Tag = mongoose.model("Tag", tagSchema);
