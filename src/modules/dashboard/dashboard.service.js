@@ -91,7 +91,8 @@ class DashboardService {
             user,
             scanStats,
             giftedCount,
-            ownedTagCount,
+            ownedTagDocs,
+            pendingGiftOrdersCount,
             subscription,
         ] = await Promise.all([
             receivedQuoteRepository.getLatestReceivedQuote(userId),
@@ -104,10 +105,23 @@ class DashboardService {
             scanRepository.getUserScanStats(userId),
             Tag.countDocuments({
                 owner: userId,
+                isActive: true,
                 personalMessage: { $ne: null, $ne: "" },
             }),
-            Tag.countDocuments({
+            // Single source of truth for owned/claimed physical tags: Tag.owner === userId && isActive === true.
+            // Never count unpaid orders or unclaimed gift tags bought for other recipients.
+            Tag.find({
                 owner: userId,
+                isActive: true,
+            })
+                .select("_id tagCode isActivated activatedAt defaultCategory subscriptionType giftClaimedAt createdAt")
+                .sort({ activatedAt: -1, createdAt: -1 })
+                .lean(),
+            Order.countDocuments({
+                user: userId,
+                purchaseType: "gift",
+                paymentStatus: "paid",
+                giftStatus: { $in: ["pending_claim", "partially_claimed"] },
             }),
             Subscription.findOne({
                 user: userId,
@@ -115,6 +129,19 @@ class DashboardService {
                 subscriptionType: "subscriber",
             }).lean(),
         ]);
+
+        const ownedTags = (ownedTagDocs || []).map((t) => ({
+            id: t._id.toString(),
+            tagCode: t.tagCode,
+            isActivated: Boolean(t.isActivated),
+            activatedAt: t.activatedAt || null,
+            isClaimedGift: Boolean(t.giftClaimedAt),
+            giftClaimedAt: t.giftClaimedAt || null,
+            defaultCategory: t.defaultCategory || null,
+            subscriptionType: t.subscriptionType || "free",
+            status: t.isActivated ? "active" : "assigned",
+        }));
+        const ownedTagCount = ownedTags.length;
 
         const categoryList = categories?.data || [];
         const plan = dailyUsage.plan;
@@ -403,6 +430,7 @@ class DashboardService {
                 plan,
                 dailyUsage.isLimitReached
             ),
+            ownedTags,
             statistics: {
                 totalQuotesReceived: receivedStats?.totalQuotes || 0,
                 favoriteCount: favoriteCount || 0,
@@ -413,6 +441,7 @@ class DashboardService {
                 tags: ownedTagCount || 0,
                 assignedTagsCount: ownedTagCount || 0,
                 hasAssignedTags: (ownedTagCount || 0) > 0,
+                pendingGiftOrdersCount: pendingGiftOrdersCount || 0,
             },
         };
     }

@@ -214,6 +214,8 @@ const resetTag = async (tagId, session = null) => {
       activatedAt: null,
       personalMessage: null,
       assignedOrderId: null,
+      giftClaimedAt: null,
+      giftBuyer: null,
     },
     options
   );
@@ -244,44 +246,47 @@ const findByTagCodeWithOwner = async (tagCode) => {
 };
 
 const findTagsByOwner = async (ownerId) => {
-  const Order = mongoose.model("Order");
-  const userOrders = await Order.find({ user: ownerId }).select("_id items.assignedTags assignedTags.tag assignedTag");
-  const orderIds = userOrders.map((o) => o._id);
-  const tagIdsFromOrders = [];
-  userOrders.forEach((o) => {
-    if (o.assignedTag) tagIdsFromOrders.push(o.assignedTag);
-    if (o.assignedTags && o.assignedTags.length > 0) {
-      o.assignedTags.forEach((at) => {
-        if (at.tag) tagIdsFromOrders.push(at.tag);
-      });
-    }
-    if (o.items && o.items.length > 0) {
-      o.items.forEach((it) => {
-        if (it.assignedTags && it.assignedTags.length > 0) {
-          it.assignedTags.forEach((t) => tagIdsFromOrders.push(t));
-        }
-      });
-    }
-  });
-
-  return Tag.find({
-    $or: [
-      { owner: ownerId },
-      { assignedOrderId: { $in: orderIds } },
-      { _id: { $in: tagIdsFromOrders } },
-    ],
+  // Single source of truth: a user owns ONLY active tags where Tag.owner === ownerId.
+  // Never merge buyer orders here — unclaimed gift tags and unpaid/pending order tags
+  // must NOT appear as owned by the buyer.
+  const tags = await Tag.find({
+    owner: ownerId,
     isActive: true,
   })
     .populate("owner", "name email")
     .populate({
       path: "assignedOrderId",
-      select: "_id grandTotal createdAt fulfillmentStatus paymentStatus items shippingAddress",
+      select: "_id user purchaseType grandTotal createdAt fulfillmentStatus paymentStatus items shippingAddress",
       populate: {
         path: "items.product",
         select: "name title images image price",
       },
     })
-    .sort({ createdAt: -1 });
+    .sort({ activatedAt: -1, createdAt: -1 });
+
+  // Protect buyer privacy: if a tag was received as a claimed gift by a different user,
+  // strip buyer payment/order/shipping details from assignedOrderId before returning.
+  const ownerIdStr = ownerId ? ownerId.toString() : null;
+  return tags.map((tagDoc) => {
+    const orderRef = tagDoc.assignedOrderId;
+    if (
+      orderRef &&
+      typeof orderRef === "object" &&
+      orderRef.purchaseType === "gift" &&
+      orderRef.user &&
+      ownerIdStr &&
+      orderRef.user.toString() !== ownerIdStr
+    ) {
+      const obj = typeof tagDoc.toObject === "function" ? tagDoc.toObject() : { ...tagDoc };
+      obj.assignedOrderId = {
+        _id: orderRef._id,
+        purchaseType: "gift",
+        createdAt: orderRef.createdAt,
+      };
+      return obj;
+    }
+    return tagDoc;
+  });
 };
 
 const isTagFree = async (tagId) => {
@@ -520,9 +525,9 @@ const activateTagIfNotActivated = async (tagCode) => {
 
 const assignTagAtomically = async (tagId, orderId, ownerId = null, personalMessage = null) => {
   const updateFields = {
-    owner: ownerId,
-    isActivated: true,
-    activatedAt: new Date(),
+    owner: ownerId || null,
+    isActivated: Boolean(ownerId),
+    activatedAt: ownerId ? new Date() : null,
     assignedOrderId: orderId,
   };
 
@@ -534,10 +539,19 @@ const assignTagAtomically = async (tagId, orderId, ownerId = null, personalMessa
     {
       _id: tagId,
       isActive: true,
-      $or: [
-        { assignedOrderId: null },
-        { assignedOrderId: orderId }
-      ]
+      $and: [
+        {
+          $or: [
+            { assignedOrderId: null },
+            { assignedOrderId: orderId },
+          ],
+        },
+        {
+          $or: ownerId
+            ? [{ owner: null }, { owner: ownerId }]
+            : [{ owner: null }],
+        },
+      ],
     },
     updateFields,
     { returnDocument: "after" }

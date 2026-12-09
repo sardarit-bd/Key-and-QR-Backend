@@ -77,7 +77,16 @@ app.use(
   })
 );
 
-app.use(morgan("dev"));
+if (env.nodeEnv === "production") {
+  // In production, log only 4xx/5xx responses to reduce stdout I/O overhead while keeping all error visibility
+  app.use(
+    morgan("combined", {
+      skip: (_req, res) => res.statusCode < 400,
+    })
+  );
+} else {
+  app.use(morgan("dev"));
+}
 app.use(apiLimiter);
 
 app.use(passport.initialize());

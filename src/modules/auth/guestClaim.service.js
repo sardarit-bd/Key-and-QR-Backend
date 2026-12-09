@@ -60,9 +60,12 @@ class GuestAccountClaimService {
                     await this.claimOrder(userId, order);
                     result.ordersClaimed++;
 
-                    // ✅ 3. Claim tags for this order
-                    const tagsClaimed = await this.claimOrderTags(userId, order);
-                    result.tagsClaimed += tagsClaimed;
+                    // ✅ 3. Claim tags ONLY for paid personal orders.
+                    // Never assign unclaimed gift tags or unpaid order tags to the buyer.
+                    if (order.purchaseType !== "gift" && order.paymentStatus === "paid") {
+                        const tagsClaimed = await this.claimOrderTags(userId, order);
+                        result.tagsClaimed += tagsClaimed;
+                    }
 
                 } catch (error) {
                     logger.error(`Failed to claim order ${order._id}:`, error);

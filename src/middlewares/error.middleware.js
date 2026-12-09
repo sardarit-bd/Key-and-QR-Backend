@@ -32,7 +32,18 @@ const globalErrorHandler = (error, req, res, next) => {
     }
   }
 
-  logger.error(message);
+  const logMeta = {
+    statusCode,
+    method: req?.method,
+    path: req?.originalUrl || req?.url,
+  };
+
+  if (statusCode >= 500) {
+    logger.error(message, { ...logMeta, stack: error.stack });
+  } else {
+    // Expected 4xx client/auth/validation rejections should not pollute error.log
+    logger.warn(message, logMeta);
+  }
 
   res.status(statusCode).json({
     success: false,

@@ -11,6 +11,8 @@ import User from "../../models/user.model.js";
 import ReceivedQuote from "../received-quote/receivedQuote.model.js";
 import { getDayKey } from "../../utils/dateUtils.js";
 import { getOrderTagIds } from "../order/order.service.js";
+import { enqueueOutboxEvent, triggerOutboxWakeup } from "../outbox/outbox.service.js";
+import { OUTBOX_EVENT_TYPES } from "../../jobs/outboxWorker.job.js";
 
 // ---------------------------------------------------------------------------
 // Quote submission limits
@@ -410,6 +412,25 @@ const approveQuote = async (id, adminNote = null) => {
   });
 
   const updated = await pendingQuoteRepository.approveQuote(id, adminNote);
+
+  if (pendingQuote.user) {
+    await enqueueOutboxEvent({
+      eventKey: `quote_approved:${id}`,
+      eventType: OUTBOX_EVENT_TYPES.NOTIFY_USER,
+      payload: {
+        recipientId: String(pendingQuote.user),
+        type: "quote_approved",
+        title: "Quote Approved",
+        message: "Your submitted quote has been approved and added to the MyInspireTag library!",
+        entityType: "quote",
+        entityId: String(id),
+        actionUrl: "/dashboard/user/submit-quote",
+        eventKey: `quote_approved:${id}`,
+      },
+    });
+    triggerOutboxWakeup();
+  }
+
   return updated;
 };
 
@@ -450,6 +471,26 @@ const rejectQuote = async (id, adminNote = null) => {
       giftMessageReviewedAt: new Date(),
       giftMessageAdminNote: adminNote,
     });
+  }
+
+  if (pendingQuote.user) {
+    await enqueueOutboxEvent({
+      eventKey: `quote_rejected:${id}`,
+      eventType: OUTBOX_EVENT_TYPES.NOTIFY_USER,
+      payload: {
+        recipientId: String(pendingQuote.user),
+        type: "quote_rejected",
+        title: "Quote Submission Update",
+        message: adminNote
+          ? `Your submitted quote was not approved: ${adminNote}`
+          : "Your submitted quote was not approved at this time.",
+        entityType: "quote",
+        entityId: String(id),
+        actionUrl: "/dashboard/user/submit-quote",
+        eventKey: `quote_rejected:${id}`,
+      },
+    });
+    triggerOutboxWakeup();
   }
 
   return updated;
