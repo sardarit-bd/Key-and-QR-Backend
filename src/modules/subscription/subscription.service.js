@@ -12,6 +12,8 @@ import logger from "../../utils/logger.js";
 import User from "../../models/user.model.js";
 import Tag from "../tag/tag.model.js";
 import Subscription from "./subscription.model.js";
+import { enqueueOutboxEvent, triggerOutboxWakeup } from "../outbox/outbox.service.js";
+import { OUTBOX_EVENT_TYPES } from "../../jobs/outboxWorker.job.js";
 
 const mapStripeStatusToLocal = (status) => {
   const allowed = [
@@ -234,6 +236,22 @@ const cancelMySubscription = async (userId, tagCode) => {
   } catch (emailErr) {
     logger.warn(`⚠️ Failed to send subscription cancellation email: ${emailErr.message}`);
   }
+
+  await enqueueOutboxEvent({
+    eventKey: `subscription_canceled:${subscription._id}`,
+    eventType: OUTBOX_EVENT_TYPES.NOTIFY_USER,
+    payload: {
+      recipientId: String(userId),
+      type: "subscription_canceled",
+      title: "Subscription Cancelled",
+      message: "Your MyInspireTag Premium subscription has been set to cancel at the end of your billing period.",
+      entityType: "subscription",
+      entityId: String(subscription._id),
+      actionUrl: "/dashboard/user/subscription",
+      eventKey: `subscription_canceled:${subscription._id}`,
+    },
+  });
+  triggerOutboxWakeup();
 
   return updated;
 };
@@ -500,6 +518,24 @@ const activateFromCheckoutSession = async (session) => {
     }
   } catch (emailErr) {
     logger.error(`⚠️ Failed to send subscription confirmation email: ${emailErr.message}`);
+  }
+
+  if (updated?.user) {
+    await enqueueOutboxEvent({
+      eventKey: `subscription_activated:${updated._id}`,
+      eventType: OUTBOX_EVENT_TYPES.NOTIFY_USER,
+      payload: {
+        recipientId: String(updated.user),
+        type: "subscription_activated",
+        title: "Premium Subscription Active",
+        message: "Welcome to MyInspireTag Premium! Unlimited quotes and categories are now unlocked.",
+        entityType: "subscription",
+        entityId: String(updated._id),
+        actionUrl: "/dashboard/user/subscription",
+        eventKey: `subscription_activated:${updated._id}`,
+      },
+    });
+    triggerOutboxWakeup();
   }
 
   return updated;

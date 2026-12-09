@@ -23,6 +23,8 @@ import { generateGuestAccessToken } from "../../utils/jwt.js";
 import User from "../../models/user.model.js";
 import Quote from "../quote/quote.model.js";
 import QuoteAssignment from "../quoteAssignment/quoteAssignment.model.js";
+import { enqueueOutboxEvent, triggerOutboxWakeup } from "../outbox/outbox.service.js";
+import { OUTBOX_EVENT_TYPES } from "../../jobs/outboxWorker.job.js";
 import PendingQuote from "../../models/pendingQuote.model.js";
 import ReceivedQuote from "../received-quote/receivedQuote.model.js";
 import { getDayKey } from "../../utils/dateUtils.js";
@@ -1568,6 +1570,52 @@ const confirmPaymentAndAssignTag = async (
         `✅ Order ${orderId} confirmed as PAID (source: ${auditSource}) with ${assignedTags.length}/${requiredQty} tags assigned (fulfillmentStatus: ${updateData.fulfillmentStatus})`,
       );
 
+      // Atomic Transactional Outbox: persist notification events in the SAME transaction
+      const shortOrderRef = `#${String(orderId).slice(-8).toUpperCase()}`;
+      const isGiftOrder = Boolean(updatedOrder?.isGift || updatedOrder?.purchaseType === "gift");
+      const buyerId = updatedOrder?.user?._id || updatedOrder?.user || null;
+
+      if (buyerId) {
+        await enqueueOutboxEvent(
+          {
+            eventKey: `order_paid:${orderId}`,
+            eventType: OUTBOX_EVENT_TYPES.NOTIFY_USER,
+            payload: {
+              recipientId: String(buyerId),
+              type: isGiftOrder ? "gift_order_confirmed" : "payment_succeeded",
+              title: isGiftOrder ? "Gift Order Confirmed" : "Payment Confirmed",
+              message: isGiftOrder
+                ? `Your gift order ${shortOrderRef} has been confirmed and is ready for fulfillment.`
+                : `Your payment for order ${shortOrderRef} has been confirmed.`,
+              entityType: isGiftOrder ? "gift" : "order",
+              entityId: String(orderId),
+              actionUrl: "/dashboard/user/orders",
+              eventKey: `order_paid:${orderId}`,
+              metadata: { orderRef: shortOrderRef, isGift: isGiftOrder },
+            },
+          },
+          { session }
+        );
+      }
+
+      await enqueueOutboxEvent(
+        {
+          eventKey: `admin_order_paid:${orderId}`,
+          eventType: OUTBOX_EVENT_TYPES.NOTIFY_ADMINS,
+          payload: {
+            type: "admin_new_paid_order",
+            title: isGiftOrder ? "New Paid Gift Order" : "New Paid Order",
+            message: `Order ${shortOrderRef} has been paid and is ready for fulfillment.`,
+            entityType: isGiftOrder ? "gift" : "order",
+            entityId: String(orderId),
+            actionUrl: isGiftOrder ? "/dashboard/admin/gift-messages" : "/dashboard/admin/orders",
+            eventKey: `admin_order_paid:${orderId}`,
+            metadata: { orderRef: shortOrderRef, isGift: isGiftOrder },
+          },
+        },
+        { session }
+      );
+
       return updatedOrder;
     });
 
@@ -1633,6 +1681,9 @@ const confirmPaymentAndAssignTag = async (
       logger.warn(`⚠️ Post-payment email dispatch error for order ${orderId}: ${postEmailErr.message}`);
     }
 
+    // Wake up background outbox worker immediately after transaction commit
+    triggerOutboxWakeup();
+
     return result;
   } catch (error) {
     logger.error(`❌ Failed to confirm payment for order ${orderId}:`, error.message);
@@ -1658,7 +1709,7 @@ const confirmPaymentAndAssignTag = async (
 const claimGiftOrder = async (orderId, userId, tagCode = null) => {
   const session = await mongoose.startSession();
   try {
-    return await session.withTransaction(async () => {
+    const claimResult = await session.withTransaction(async () => {
       const order = await Order.findById(orderId).session(session);
       if (!order) {
         throw new AppError(httpStatus.NOT_FOUND, "Order not found");
@@ -1832,8 +1883,74 @@ const claimGiftOrder = async (orderId, userId, tagCode = null) => {
         logger.warn("Failed to create initial ReceivedQuote in claimGiftOrder:", recvErr);
       }
 
+      // Atomic Transactional Outbox: persist gift claim notifications in the SAME transaction
+      const shortOrderRef = `#${String(orderId).slice(-8).toUpperCase()}`;
+      await enqueueOutboxEvent(
+        {
+          eventKey: `gift_claimed:${orderId}:${userId}`,
+          eventType: OUTBOX_EVENT_TYPES.NOTIFY_USER,
+          payload: {
+            recipientId: String(userId),
+            type: "gift_claimed",
+            title: "Gift Tag Claimed",
+            message: "You have successfully claimed your MyInspireTag gift. Your inspiration awaits!",
+            entityType: "gift",
+            entityId: String(orderId),
+            actionUrl: "/dashboard/user",
+            eventKey: `gift_claimed:${orderId}:${userId}`,
+            metadata: { orderRef: shortOrderRef, tagCode: tagCode || null },
+          },
+        },
+        { session }
+      );
+
+      const buyerId = order.user ? String(order.user) : null;
+      if (buyerId && buyerId !== String(userId)) {
+        await enqueueOutboxEvent(
+          {
+            eventKey: `gift_claimed_buyer:${orderId}:${userId}`,
+            eventType: OUTBOX_EVENT_TYPES.NOTIFY_USER,
+            payload: {
+              recipientId: buyerId,
+              type: "gift_claimed_by_recipient",
+              title: "Your Gift Was Claimed",
+              message: `The recipient has claimed the gift tag from order ${shortOrderRef}.`,
+              entityType: "gift",
+              entityId: String(orderId),
+              actionUrl: "/dashboard/user/orders",
+              eventKey: `gift_claimed_buyer:${orderId}:${userId}`,
+              metadata: { orderRef: shortOrderRef },
+            },
+          },
+          { session }
+        );
+      }
+
+      await enqueueOutboxEvent(
+        {
+          eventKey: `admin_gift_claimed:${orderId}:${userId}`,
+          eventType: OUTBOX_EVENT_TYPES.NOTIFY_ADMINS,
+          payload: {
+            type: "admin_gift_claimed",
+            title: "Gift Tag Claimed",
+            message: `A gift tag from order ${shortOrderRef} was claimed by its recipient.`,
+            entityType: "gift",
+            entityId: String(orderId),
+            actionUrl: "/dashboard/admin/orders",
+            eventKey: `admin_gift_claimed:${orderId}:${userId}`,
+            metadata: { orderRef: shortOrderRef },
+          },
+        },
+        { session }
+      );
+
       return updatedOrder;
     });
+
+    // Wake up background outbox worker immediately after transaction commit
+    triggerOutboxWakeup();
+
+    return claimResult;
   } finally {
     session.endSession();
   }
@@ -3422,6 +3539,32 @@ const addTagToOrder = async (orderId, tagId) => {
     }
   } catch (qaErr) {
     logger.warn("Failed to create QuoteAssignment during addTagToOrder:", qaErr);
+  }
+
+  // Enqueue persistent outbox event for physical QR tag assignment (non-transactional operation)
+  try {
+    const buyerId = order.user?._id || order.user || null;
+    if (buyerId && !order.isGift) {
+      const shortOrderRef = `#${String(order._id).slice(-8).toUpperCase()}`;
+      await enqueueOutboxEvent({
+        eventKey: `tag_assigned:${order._id}:${tag._id}`,
+        eventType: OUTBOX_EVENT_TYPES.NOTIFY_USER,
+        payload: {
+          recipientId: String(buyerId),
+          type: "tag_assigned",
+          title: "QR Tag Assigned",
+          message: `A physical MyInspireTag has been assigned to your order ${shortOrderRef}.`,
+          entityType: "tag",
+          entityId: String(tag._id),
+          actionUrl: "/dashboard/user",
+          eventKey: `tag_assigned:${order._id}:${tag._id}`,
+          metadata: { orderRef: shortOrderRef, tagCode: tag.tagCode || null },
+        },
+      });
+      triggerOutboxWakeup();
+    }
+  } catch (notifErr) {
+    logger.warn("Failed to enqueue tag_assigned outbox event:", notifErr.message);
   }
 
   return result;
