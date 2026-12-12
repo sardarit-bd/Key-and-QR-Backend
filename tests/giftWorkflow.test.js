@@ -164,3 +164,99 @@ test("bulkApproveGifts rejects empty arrays and batches > 50", async () => {
     /Maximum 50/
   );
 });
+
+import mongoose from "mongoose";
+import orderController from "../src/modules/order/order.controller.js";
+import orderService from "../src/modules/order/order.service.js";
+
+test("orderController.addTagToOrder validates tagId and giftId and forwards giftId", async () => {
+  const validOrderId = new mongoose.Types.ObjectId().toString();
+  const validTagId = new mongoose.Types.ObjectId().toString();
+  const validGiftId = new mongoose.Types.ObjectId().toString();
+
+  // 1. Missing/invalid tagId
+  await new Promise((resolve) => {
+    orderController.addTagToOrder(
+      { params: { id: validOrderId }, body: { tagId: "not-an-id" } },
+      {},
+      (err) => {
+        assert.match(err.message, /Invalid tag ID format/);
+        resolve();
+      }
+    );
+  });
+
+  // 2. Invalid giftId
+  await new Promise((resolve) => {
+    orderController.addTagToOrder(
+      { params: { id: validOrderId }, body: { tagId: validTagId, giftId: "bad-gift-id" } },
+      {},
+      (err) => {
+        assert.match(err.message, /Invalid gift ID format/);
+        resolve();
+      }
+    );
+  });
+
+  // 3. Self assignment without giftId -> forwards null
+  const calls = [];
+  const origAddTag = orderService.addTagToOrder;
+  orderService.addTagToOrder = async (oId, tId, gId) => {
+    calls.push([oId, tId, gId]);
+    return { _id: oId };
+  };
+
+  try {
+    const resMock = {
+      statusCode: null,
+      payload: null,
+      status(code) {
+        this.statusCode = code;
+        return this;
+      },
+      json(body) {
+        this.payload = body;
+        return this;
+      },
+    };
+
+    await new Promise((resolve, reject) => {
+      const done = (err) => (err ? reject(err) : resolve());
+      const wrappedRes = {
+        ...resMock,
+        json(body) {
+          resMock.payload = body;
+          resolve();
+          return this;
+        },
+      };
+      orderController.addTagToOrder(
+        { params: { id: validOrderId }, body: { tagId: validTagId } },
+        wrappedRes,
+        done
+      );
+    });
+    assert.deepEqual(calls[0], [validOrderId, validTagId, null]);
+
+    // 4. Gift assignment with valid giftId -> forwards giftId
+    await new Promise((resolve, reject) => {
+      const done = (err) => (err ? reject(err) : resolve());
+      const wrappedRes = {
+        ...resMock,
+        json(body) {
+          resMock.payload = body;
+          resolve();
+          return this;
+        },
+      };
+      orderController.addTagToOrder(
+        { params: { id: validOrderId }, body: { tagId: validTagId, giftId: validGiftId } },
+        wrappedRes,
+        done
+      );
+    });
+    assert.deepEqual(calls[1], [validOrderId, validTagId, validGiftId]);
+  } finally {
+    orderService.addTagToOrder = origAddTag;
+  }
+});

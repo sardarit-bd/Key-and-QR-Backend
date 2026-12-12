@@ -3755,18 +3755,28 @@ const addTagToOrder = async (orderId, tagId, giftId = null) => {
     throw new AppError(400, "This tag is already assigned to this order");
   }
 
-  const resolvedTagOwner = resolveTagOwnerForOrder(order);
+  // For Self units (pure self or self item inside a mixed self+gift order):
+  // - Preserve Self ownership: owner = order.user || null
+  // - Never sync gift message to a Self tag
+  const resolvedTagOwner = order.user?._id || order.user || null;
   await ensureTagAvailableForOrder(tagId, orderId, resolvedTagOwner);
 
-  const giftMessageToSync =
-    order.purchaseType === "gift" && order.giftMessage && typeof order.giftMessage === "string" && order.giftMessage.trim() !== ""
-      ? order.giftMessage.trim()
-      : null;
-
-  const tag = await tagRepository.assignTagAtomically(tagId, orderId, resolvedTagOwner, giftMessageToSync);
+  const tag = await tagRepository.assignTagAtomically(tagId, orderId, resolvedTagOwner, null);
 
   if (!tag) {
     throw new AppError(400, "Tag is not available or has already been assigned to another order");
+  }
+
+  // Preserve subscriber elevation for owned Self tags
+  if (resolvedTagOwner) {
+    try {
+      const buyerUser = await User.findById(resolvedTagOwner).lean();
+      if (buyerUser?.isPremium || buyerUser?.subscriptionTier === "subscriber") {
+        await Tag.updateOne({ _id: tag._id }, { $set: { subscriptionType: "subscriber" } });
+      }
+    } catch (subErr) {
+      logger.warn(`Failed to elevate subscriber tag ${tag._id}: ${subErr.message}`);
+    }
   }
 
   const updatedAssignedTags = [
@@ -3782,40 +3792,25 @@ const addTagToOrder = async (orderId, tagId, giftId = null) => {
     },
   ];
 
-  const tagAssignmentStatus = buildTagAssignmentStatus(
-    updatedAssignedTags.length,
-    requiredQty,
+  // Push tag onto the first Self item that still needs a tag (without exceeding its quantity)
+  const targetSelfItem = selfItems.find(
+    (item) => (item.assignedTags?.length || 0) < (item.quantity || 1)
   );
+  if (targetSelfItem && targetSelfItem._id) {
+    await Order.updateOne(
+      { _id: orderId, "items._id": targetSelfItem._id },
+      { $addToSet: { "items.$.assignedTags": tag._id } }
+    );
+  }
 
-  const result = await orderRepository.updateOrder(orderId, {
+  await orderRepository.updateOrder(orderId, {
     assignedTags: updatedAssignedTags,
     assignedTag: order.assignedTag || tag._id,
-    tagAssignmentStatus,
-    fulfillmentStatus: resolveFulfillmentStatusForAssignment(tagAssignmentStatus),
-    ...(order.purchaseType === "gift" && order.giftStatus === "none"
-      ? { giftStatus: "pending_claim" }
-      : {}),
   });
 
-  // If order has an approved gift quote or is a gift, ensure QuoteAssignment (priority: 100) is linked
-  try {
-    const giftQuote = await Quote.findOne({ order: order._id, isGift: true });
-    if (giftQuote) {
-      await QuoteAssignment.findOneAndUpdate(
-        { tag: tag._id, assignmentType: "tag" },
-        {
-          quote: giftQuote._id,
-          tag: tag._id,
-          assignmentType: "tag",
-          priority: 100,
-          isActive: true,
-        },
-        { upsert: true, new: true, setDefaultsOnInsert: true }
-      );
-    }
-  } catch (qaErr) {
-    logger.warn("Failed to create QuoteAssignment during addTagToOrder:", qaErr);
-  }
+  // Recalculate fulfillment & assignment status deterministically across Self + Gift units
+  const recalc = await giftWorkflowService.recalculateOrderGiftAndFulfillmentState(orderId);
+  const result = recalc?.order || (await orderRepository.findById(orderId));
 
   // Enqueue persistent outbox event for physical QR tag assignment (non-transactional operation)
   try {
