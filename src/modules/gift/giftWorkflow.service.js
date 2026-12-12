@@ -306,7 +306,7 @@ class GiftWorkflowService {
       await QuoteAssignment.findOneAndUpdate(
         { tag: pendingQuote.assignedTag, quote: quote._id, assignmentType: "tag" },
         { $set: { priority: 100, isActive: true } },
-        { upsert: true, new: true, ...(session ? { session } : {}) }
+        { upsert: true, returnDocument: "after", ...(session ? { session } : {}) }
       );
     }
 
@@ -674,7 +674,7 @@ class GiftWorkflowService {
                 giftOpenedAt: null,
               },
             },
-            { new: true, session }
+            { returnDocument: "after", session }
           );
 
           if (!claimedTag) {
@@ -708,7 +708,7 @@ class GiftWorkflowService {
                 },
               },
             },
-            { new: true, session }
+            { returnDocument: "after", session }
           );
 
           if (!updatedGift) {
@@ -727,7 +727,7 @@ class GiftWorkflowService {
             await QuoteAssignment.findOneAndUpdate(
               { tag: claimedTag._id, quote: quote._id, assignmentType: "tag" },
               { $set: { priority: 100, isActive: true } },
-              { upsert: true, new: true, session }
+              { upsert: true, returnDocument: "after", session }
             );
           }
 

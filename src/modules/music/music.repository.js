@@ -69,7 +69,7 @@ const findAllPaginated = async ({
 
 const updateById = async (id, data) => {
   return MusicAsset.findByIdAndUpdate(id, data, {
-    new: true,
+    returnDocument: "after",
     runValidators: true,
   })
     .populate("uploadedBy", "name email")

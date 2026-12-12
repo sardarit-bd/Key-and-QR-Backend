@@ -681,7 +681,7 @@ const refreshAccessToken = async (token, metadata = {}) => {
         $set: { revoked: true },
       },
       {
-        new: true,
+        returnDocument: "after",
       }
     );
 
@@ -1218,7 +1218,7 @@ const verifyEmailOtp = async ({ userId = null, email = null, otp }) => {
       emailVerificationOtpExpires: null,
       emailVerificationOtpAttempts: 0,
     },
-    { new: true }
+    { returnDocument: "after" }
   );
 
   logger.info(`Email verified via 6-digit OTP for user ${user._id}`);

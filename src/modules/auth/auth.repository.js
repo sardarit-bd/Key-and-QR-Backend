@@ -71,7 +71,7 @@ const updatePassword = async (userId, password) => {
 };
 
 const updateUser = async (userId, updateData) => {
-  return User.findByIdAndUpdate(userId, updateData, { new: true });
+  return User.findByIdAndUpdate(userId, updateData, { returnDocument: "after" });
 };
 
 // Account lockout methods

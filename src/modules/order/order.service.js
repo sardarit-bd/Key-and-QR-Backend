@@ -1278,7 +1278,7 @@ const recordPaymentStatusTransition = async (
       $set: setPayload,
       $push: { paymentAuditLog: auditEntry },
     },
-    { new: true }
+    { returnDocument: "after" }
   );
 
   return updated || order;
@@ -1807,7 +1807,7 @@ const confirmPaymentAndAssignTag = async (
           const claimedCustomerEmail = await Order.findOneAndUpdate(
             { _id: orderId, "emailsSent.orderConfirmation": { $ne: true } },
             { $set: { "emailsSent.orderConfirmation": true } },
-            { new: true }
+            { returnDocument: "after" }
           );
           if (claimedCustomerEmail) {
             try {
@@ -1829,7 +1829,7 @@ const confirmPaymentAndAssignTag = async (
           const claimedAdminEmail = await Order.findOneAndUpdate(
             { _id: orderId, "emailsSent.adminNewOrderAlert": { $ne: true } },
             { $set: { "emailsSent.adminNewOrderAlert": true } },
-            { new: true }
+            { returnDocument: "after" }
           );
           if (claimedAdminEmail) {
             try {
@@ -2904,7 +2904,7 @@ const updateOrder = async (id, payload, session = null, user = null) => {
           const claimedShipEmail = await Order.findOneAndUpdate(
             { _id: order._id, "emailsSent.shippingConfirmation": { $ne: true } },
             { $set: { "emailsSent.shippingConfirmation": true } },
-            { new: true }
+            { returnDocument: "after" }
           );
           if (claimedShipEmail) {
             await sendEmail({
@@ -3569,7 +3569,7 @@ const _legacyApproveGiftMessage = async (orderId, adminNote = null) => {
             priority: 100,
             isActive: true,
           },
-          { upsert: true, new: true, setDefaultsOnInsert: true }
+          { upsert: true, returnDocument: "after", setDefaultsOnInsert: true }
         );
       }
     } else {
@@ -3589,7 +3589,7 @@ const _legacyApproveGiftMessage = async (orderId, adminNote = null) => {
             priority: 100,
             isActive: true,
           },
-          { upsert: true, new: true, setDefaultsOnInsert: true }
+          { upsert: true, returnDocument: "after", setDefaultsOnInsert: true }
         );
       }
     }

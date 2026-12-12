@@ -28,7 +28,7 @@ const updateHero = async (payload, userId) => {
   return Hero.findByIdAndUpdate(
     existing._id,
     { ...payload, updatedBy: userId },
-    { new: true, runValidators: true }
+    { returnDocument: "after", runValidators: true }
   ).populate("updatedBy", "name email");
 };
 
@@ -62,7 +62,7 @@ const updateShopHero = async (payload, userId) => {
       imageUrl: payload.imageUrl || "",
       updatedBy: userId,
     },
-    { new: true, runValidators: true }
+    { returnDocument: "after", runValidators: true }
   ).populate("updatedBy", "name email");
 };
 
@@ -168,7 +168,7 @@ const updateAnnouncementBanner = async (payload, userId) => {
       },
       updatedBy: userId,
     },
-    { new: true, runValidators: true }
+    { returnDocument: "after", runValidators: true }
   ).populate("updatedBy", "name email");
 };
 

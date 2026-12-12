@@ -53,7 +53,7 @@ const getAllProducts = async ({
 };
 
 const updateProduct = async (id, payload) => {
-  return Product.findByIdAndUpdate(id, payload, { new: true });
+  return Product.findByIdAndUpdate(id, payload, { returnDocument: "after" });
 };
 
 const softDeleteProduct = async (id) => {
@@ -63,7 +63,7 @@ const softDeleteProduct = async (id) => {
       isActive: false,
       deletedAt: new Date(),
     },
-    { new: true }
+    { returnDocument: "after" }
   );
 };
 
@@ -74,7 +74,7 @@ const restoreProduct = async (id) => {
       isActive: true,
       deletedAt: null,
     },
-    { new: true }
+    { returnDocument: "after" }
   );
 };
 
@@ -130,7 +130,7 @@ const countProducts = async (filter = {}) => {
 };
 
 const decreaseStock = async (id, quantity, session = null) => {
-  const options = { new: true };
+  const options = { returnDocument: "after" };
   if (session) options.session = session;
   return Product.findOneAndUpdate(
     { _id: id, stock: { $gte: quantity } },
@@ -140,7 +140,7 @@ const decreaseStock = async (id, quantity, session = null) => {
 };
 
 const increaseStock = async (id, quantity, session = null) => {
-  const options = { new: true };
+  const options = { returnDocument: "after" };
   if (session) options.session = session;
   return Product.findByIdAndUpdate(
     id,

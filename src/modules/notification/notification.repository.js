@@ -138,7 +138,7 @@ export const markNotificationAsRead = async (notificationId, userId) => {
         readAt: new Date(),
       },
     },
-    { new: true }
+    { returnDocument: "after" }
   ).lean();
 
   return updated;

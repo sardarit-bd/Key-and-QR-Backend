@@ -179,7 +179,7 @@ const findById = async (id) => {
 };
 
 const updateTag = async (id, payload, session = null) => {
-  const options = { new: true };
+  const options = { returnDocument: "after" };
   if (session) options.session = session;
   return Tag.findByIdAndUpdate(id, payload, options);
 };
@@ -203,7 +203,7 @@ const findUnusedTagStrict = async () => {
 };
 
 const resetTag = async (tagId, session = null) => {
-  const options = { new: true };
+  const options = { returnDocument: "after" };
   if (session) options.session = session;
   
   return Tag.findByIdAndUpdate(
@@ -229,7 +229,7 @@ const removeOwner = async (tagId) => {
       isActivated: false,
       activatedAt: null,
     },
-    { new: true }
+    { returnDocument: "after" }
   );
 };
 
@@ -237,7 +237,7 @@ const updatePersonalMessage = async (tagCode, message) => {
   return Tag.findOneAndUpdate(
     { tagCode },
     { personalMessage: message },
-    { new: true }
+    { returnDocument: "after" }
   );
 };
 
@@ -519,7 +519,7 @@ const activateTagIfNotActivated = async (tagCode) => {
   return Tag.findOneAndUpdate(
     { tagCode, isActivated: false, owner: null, isActive: true },
     { isActivated: true, owner: null, activatedAt: new Date() },
-    { new: true }
+    { returnDocument: "after" }
   );
 };
 

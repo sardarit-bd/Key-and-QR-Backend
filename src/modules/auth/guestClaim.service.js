@@ -138,7 +138,7 @@ class GuestAccountClaimService {
                 // ✅ Keep guestCustomer for audit
             },
             { 
-                new: true,
+                returnDocument: "after",
                 runValidators: true,
             }
         );
@@ -241,7 +241,7 @@ class GuestAccountClaimService {
                 // ✅ personalMessage: existing
             },
             { 
-                new: true,
+                returnDocument: "after",
                 runValidators: true,
             }
         );

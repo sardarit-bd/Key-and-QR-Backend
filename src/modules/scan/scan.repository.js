@@ -262,7 +262,7 @@ const createPublicScan = async ({
   return ScanHistory.findOneAndUpdate(
     { tag, scanDateKey, user: null },
     { $set: { quote, category, sourceType, revealedAt } },
-    { upsert: true, new: true }
+    { upsert: true, returnDocument: "after" }
   );
 };
 

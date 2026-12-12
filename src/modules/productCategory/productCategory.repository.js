@@ -98,7 +98,7 @@ const getAllProductCategories = async ({
 };
 
 const updateProductCategory = (id, payload) => {
-  return ProductCategory.findByIdAndUpdate(id, payload, { new: true, runValidators: true });
+  return ProductCategory.findByIdAndUpdate(id, payload, { returnDocument: "after", runValidators: true });
 };
 
 const deleteProductCategory = (id) => {
@@ -116,7 +116,7 @@ const toggleActive = async (id) => {
   return ProductCategory.findByIdAndUpdate(
     id,
     { isActive: !category.isActive },
-    { new: true, runValidators: true }
+    { returnDocument: "after", runValidators: true }
   );
 };
 

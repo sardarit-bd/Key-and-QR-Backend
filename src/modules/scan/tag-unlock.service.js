@@ -755,7 +755,7 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
                 ],
             },
             { $set: { lastRevealedAt: reservedAt } },
-            { new: true }
+            { returnDocument: "after" }
         );
 
         if (!reservedTag) {

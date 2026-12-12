@@ -561,7 +561,7 @@ const receiveDashboardQuote = async (userId, categorySlug, tz = null) => {
         ],
       },
       { $inc: { digitalTrialRevealsUsed: 1 } },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!reservedUser) {
       const appErr = new AppError(

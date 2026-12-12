@@ -118,7 +118,7 @@ const findById = (id) => {
  * Update assignment
  */
 const updateAssignment = (id, payload) => {
-  return QuoteAssignment.findByIdAndUpdate(id, payload, { new: true })
+  return QuoteAssignment.findByIdAndUpdate(id, payload, { returnDocument: "after" })
     .populate("quote", QUOTE_POPULATE_FIELDS)
     .populate("tag", "tagCode isActive isActivated")
     .populate("user", "name email role");

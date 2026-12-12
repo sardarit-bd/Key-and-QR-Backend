@@ -358,7 +358,7 @@ const approveQuote = async (id, adminNote = null) => {
               priority: 100,
               isActive: true,
             },
-            { upsert: true, new: true, setDefaultsOnInsert: true }
+            { upsert: true, returnDocument: "after", setDefaultsOnInsert: true }
           );
         } else {
           for (const tagId of allTags) {
@@ -375,7 +375,7 @@ const approveQuote = async (id, adminNote = null) => {
                 priority: 100,
                 isActive: true,
               },
-              { upsert: true, new: true, setDefaultsOnInsert: true }
+              { upsert: true, returnDocument: "after", setDefaultsOnInsert: true }
             );
           }
         }
