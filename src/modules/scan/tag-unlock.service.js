@@ -4,6 +4,7 @@ import Tag from "../tag/tag.model.js";
 import tagRepository from "../tag/tag.repository.js";
 import scanRepository from "./scan.repository.js";
 import Quote from "../quote/quote.model.js";
+import PendingQuote from "../../models/pendingQuote.model.js";
 import Order from "../order/order.model.js";
 import subscriptionService from "../subscription/subscription.service.js";
 import quoteAssignmentService from "../quoteAssignment/quoteAssignment.service.js";
@@ -230,11 +231,22 @@ const resolveGiftDedication = async (tag) => {
     if (!tag) return { giftQuote: null, giftDedication: null };
 
     let giftQuote = null;
-    if (tag.assignedOrderId) {
+    // 1. Authoritative 1:1 link via tag.assignedGiftId -> PendingQuote.quote
+    if (tag.assignedGiftId) {
         try {
-            giftQuote = await Quote.findOne({ order: tag.assignedOrderId, isGift: true });
+            const giftPq = await PendingQuote.findById(tag.assignedGiftId).select("quote").lean();
+            if (giftPq?.quote) {
+                giftQuote = await Quote.findById(giftPq.quote);
+            }
         } catch {}
     }
+    // 2. Direct tag-scoped gift Quote
+    if (!giftQuote && tag._id) {
+        try {
+            giftQuote = await Quote.findOne({ tag: tag._id, isGift: true });
+        } catch {}
+    }
+    // 3. Synchronized QuoteAssignment projection
     if (!giftQuote && tag._id) {
         try {
             const tagAssignment = await quoteAssignmentService.getTopAssignmentByTag(tag._id);
@@ -243,6 +255,7 @@ const resolveGiftDedication = async (tag) => {
             }
         } catch {}
     }
+    // 4. Legacy personalMessage fallback (non-destructive for pre-migration tags)
     if (!giftQuote && tag.personalMessage && tag.personalMessage.trim() !== "") {
         try {
             giftQuote = await Quote.findOne({ text: tag.personalMessage.trim(), isGift: true });

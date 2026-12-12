@@ -230,8 +230,18 @@ const orderSchema = new mongoose.Schema(
 
         giftMessageStatus: {
             type: String,
-            enum: ["none", "pending", "approved", "rejected"],
+            enum: ["none", "pending", "partially_approved", "approved", "partially_rejected", "rejected"],
             default: "none",
+        },
+
+        // Derived per-unit gift counters (recomputed deterministically by giftWorkflowService)
+        giftSummary: {
+            total: { type: Number, default: 0 },
+            pending: { type: Number, default: 0 },
+            approved: { type: Number, default: 0 },
+            rejected: { type: Number, default: 0 },
+            cancelled: { type: Number, default: 0 },
+            assigned: { type: Number, default: 0 },
         },
 
         giftMessageReviewedAt: {

@@ -184,6 +184,14 @@ const quoteSchema = new mongoose.Schema(
       type: Number,
       default: null,
     },
+
+    // Authoritative 1:1 link to the Gift PendingQuote that generated this Quote
+    pendingQuote: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "PendingQuote",
+      default: null,
+      index: true,
+    },
   },
   { timestamps: true }
 );

@@ -2,6 +2,7 @@ import crypto from "crypto";
 import httpStatus from "../../constants/httpStatus.js";
 import AppError from "../../utils/AppError.js";
 import orderRepository from "./order.repository.js";
+import giftWorkflowService, { computeMessageGroupHash } from "../gift/giftWorkflow.service.js";
 import tagRepository from "../tag/tag.repository.js";
 import productRepository from "../product/product.repository.js";
 import stripe from "../../config/stripe.js";
@@ -881,41 +882,86 @@ const createCheckout = async (userId, payload, isGuest = false) => {
  * Create Manual Order (Admin Feature)
  */
 const createManualOrder = async (payload) => {
-  const product = await productRepository.getProductById(payload.productId);
-  if (!product) {
-    throw new AppError(httpStatus.NOT_FOUND, "Product not found");
+  // Support both legacy single-product payload and multi-item payload
+  const rawItems =
+    Array.isArray(payload.items) && payload.items.length > 0
+      ? payload.items
+      : [
+          {
+            productId: payload.productId,
+            quantity: payload.quantity || 1,
+            purchaseType:
+              payload.purchaseType === "gift" ||
+              Boolean(payload.giftMessage && payload.giftMessage.trim()) ||
+              (Array.isArray(payload.giftMessages) && payload.giftMessages.length > 0)
+                ? "gift"
+                : "self",
+            giftOption: payload.giftOption || "same",
+            giftMessage: payload.giftMessage || null,
+            giftSenderName: payload.giftSenderName || null,
+            giftMessages: Array.isArray(payload.giftMessages) ? payload.giftMessages : [],
+          },
+        ];
+
+  const items = [];
+  let subtotal = 0;
+  let totalQuantity = 0;
+
+  for (const raw of rawItems) {
+    const product = await productRepository.getProductById(raw.productId || raw.product);
+    if (!product) {
+      throw new AppError(httpStatus.NOT_FOUND, "Product not found");
+    }
+    const qty = Math.max(1, Number(raw.quantity) || 1);
+    const productDeducted = await productRepository.decreaseStock(product._id, qty);
+    if (!productDeducted) {
+      throw new AppError(httpStatus.BAD_REQUEST, `Not enough stock available for product ${product.name}`);
+    }
+    invalidateStockCache(product._id);
+
+    const unitPrice = product.price;
+    const itemSubtotal = unitPrice * qty;
+    subtotal += itemSubtotal;
+    totalQuantity += qty;
+
+    const itemIsGift =
+      raw.purchaseType === "gift" ||
+      payload.purchaseType === "gift" ||
+      Boolean(raw.giftMessage && String(raw.giftMessage).trim()) ||
+      (Array.isArray(raw.giftMessages) && raw.giftMessages.length > 0);
+
+    const itemGiftMsg =
+      itemIsGift && typeof raw.giftMessage === "string" && raw.giftMessage.trim() !== ""
+        ? raw.giftMessage.trim()
+        : null;
+
+    items.push({
+      product: product._id,
+      quantity: qty,
+      unitPrice,
+      subtotal: itemSubtotal,
+      purchaseType: itemIsGift ? "gift" : "self",
+      giftOption: raw.giftOption === "different" ? "different" : "same",
+      giftMessage: itemGiftMsg,
+      giftMessages: Array.isArray(raw.giftMessages) ? raw.giftMessages : [],
+      assignedTags: [],
+    });
   }
 
-  const quantity = payload.quantity || 1;
-
-  // Deduct stock atomically
-  const productDeducted = await productRepository.decreaseStock(product._id, quantity);
-  if (!productDeducted) {
-    throw new AppError(httpStatus.BAD_REQUEST, `Not enough stock available for product ${product.name}`);
-  }
-  invalidateStockCache(product._id);
-
-  const unitPrice = product.price;
-  const subtotal = unitPrice * quantity;
   const grandTotal = subtotal;
-
-  const isGiftOrder = payload.purchaseType === "gift" || Boolean(payload.giftMessage && payload.giftMessage.trim());
-  const normalizedGiftMessage = isGiftOrder && typeof payload.giftMessage === "string" && payload.giftMessage.trim() !== ""
-    ? payload.giftMessage.trim()
-    : null;
-  const normalizedGiftSender = isGiftOrder && typeof payload.giftSenderName === "string" && payload.giftSenderName.trim() !== ""
-    ? payload.giftSenderName.trim()
-    : null;
-
-  const items = [{
-    product: product._id,
-    quantity,
-    unitPrice,
-    subtotal,
-    purchaseType: isGiftOrder ? "gift" : "self",
-    giftMessage: normalizedGiftMessage,
-    assignedTags: [],
-  }];
+  const isGiftOrder = items.some((i) => i.purchaseType === "gift");
+  const resolvedGiftOption =
+    payload.giftOption === "different" || items.some((i) => i.giftOption === "different")
+      ? "different"
+      : "same";
+  const normalizedGiftMessage =
+    (typeof payload.giftMessage === "string" && payload.giftMessage.trim()) ||
+    items.find((i) => i.giftMessage)?.giftMessage ||
+    null;
+  const normalizedGiftSender =
+    typeof payload.giftSenderName === "string" && payload.giftSenderName.trim() !== ""
+      ? payload.giftSenderName.trim()
+      : null;
 
   const shippingAddress = {
     fullName: payload.fullName,
@@ -948,9 +994,11 @@ const createManualOrder = async (payload) => {
     discount: 0,
     grandTotal,
     purchaseType: isGiftOrder ? "gift" : "self",
+    giftOption: resolvedGiftOption,
     giftMessage: normalizedGiftMessage,
+    giftMessages: items.flatMap((i) => i.giftMessages || []),
     giftSenderName: normalizedGiftSender,
-    giftMessageStatus: isGiftOrder && normalizedGiftMessage ? "pending" : "none",
+    giftMessageStatus: isGiftOrder ? "pending" : "none",
     giftStatus: isGiftOrder ? "pending_claim" : "none",
     shippingAddress,
     isGuestOrder: true,
@@ -960,8 +1008,8 @@ const createManualOrder = async (payload) => {
     stockDeductedAt: new Date(),
     fulfillmentStatus: "pending",
     // Legacy fields
-    product: product._id,
-    quantity,
+    product: items[0].product,
+    quantity: totalQuantity,
     assignedTag: null,
     assignedTags: [],
     tagAssignmentStatus: "pending_assignment",
@@ -969,19 +1017,70 @@ const createManualOrder = async (payload) => {
 
   const order = await orderRepository.createOrder(orderData);
 
-  // For paid manual/Etsy/TikTok gift orders, create PendingQuote so it enters Paid-Only Admin Gift Approval
-  if (isGiftOrder && normalizedGiftMessage) {
+  // Create 1 PendingQuote per physical gift unit
+  if (isGiftOrder) {
     try {
-      await PendingQuote.create({
-        text: normalizedGiftMessage,
-        category: "other",
-        author: normalizedGiftSender || payload.fullName || null,
-        type: "gift",
-        order: order._id,
-        status: "pending",
-      });
+      const docsToCreate = [];
+      let runningTagIndex = 1;
+      const now = new Date();
+      for (let itemIdx = 0; itemIdx < items.length; itemIdx++) {
+        const item = items[itemIdx];
+        if (item.purchaseType !== "gift") continue;
+
+        if (item.giftOption === "different" && Array.isArray(item.giftMessages) && item.giftMessages.length > 0) {
+          for (let u = 0; u < item.quantity; u++) {
+            const entry = item.giftMessages[u] || item.giftMessages[0];
+            const msgText = String(entry?.message || item.giftMessage || normalizedGiftMessage || "").trim();
+            if (!msgText) continue;
+            docsToCreate.push({
+              text: msgText,
+              category: "other",
+              author: entry?.recipientName ? `For: ${entry.recipientName}` : (normalizedGiftSender || payload.fullName || null),
+              recipientName: entry?.recipientName || null,
+              giftSenderName: normalizedGiftSender || payload.fullName || null,
+              type: "gift",
+              order: order._id,
+              orderItemIndex: itemIdx,
+              tagIndex: entry?.tagIndex || runningTagIndex,
+              messageGroupHash: computeMessageGroupHash(order._id, msgText),
+              status: "pending",
+              assignmentStatus: "unassigned",
+              auditHistory: [{ action: "created", timestamp: now, newText: msgText }],
+            });
+            runningTagIndex += 1;
+          }
+        } else {
+          const msgText = String(item.giftMessage || normalizedGiftMessage || "").trim();
+          if (msgText) {
+            const hash = computeMessageGroupHash(order._id, msgText);
+            for (let u = 0; u < item.quantity; u++) {
+              docsToCreate.push({
+                text: msgText,
+                category: "other",
+                author: normalizedGiftSender || payload.fullName || null,
+                recipientName: null,
+                giftSenderName: normalizedGiftSender || payload.fullName || null,
+                type: "gift",
+                order: order._id,
+                orderItemIndex: itemIdx,
+                tagIndex: runningTagIndex,
+                messageGroupHash: hash,
+                status: "pending",
+                assignmentStatus: "unassigned",
+                auditHistory: [{ action: "created", timestamp: now, newText: msgText }],
+              });
+              runningTagIndex += 1;
+            }
+          }
+        }
+      }
+
+      if (docsToCreate.length > 0) {
+        await PendingQuote.create(docsToCreate);
+        await giftWorkflowService.recalculateOrderGiftAndFulfillmentState(order._id);
+      }
     } catch (pqErr) {
-      logger.error("Failed to create PendingQuote for manual/Etsy/TikTok gift order:", pqErr);
+      logger.error("Failed to create PendingQuote(s) for manual/Etsy/TikTok gift order:", pqErr);
     }
   }
 
@@ -1375,32 +1474,39 @@ const confirmPaymentAndAssignTag = async (
         requiredQty = order.quantity || 1;
       }
 
-      // ✅ 6. ATOMIC TAG ASSIGNMENT (best-effort — payment confirmation never fails)
+      // ✅ 6. ATOMIC TAG ASSIGNMENT FOR SELF ITEMS ONLY (best-effort — payment confirmation never fails)
+      // Gift items are intentionally NOT auto-assigned at payment confirmation; they enter
+      // PendingQuote review and are assigned physical QR Tags only after Admin approval.
       const assignedTags = [];
-      const giftMessageToSync =
-        order.purchaseType === "gift" && order.giftMessage && typeof order.giftMessage === "string" && order.giftMessage.trim() !== ""
-          ? order.giftMessage.trim()
-          : null;
+      const orderItems = Array.isArray(order.items) ? order.items : [];
+      const selfItems = orderItems.filter(
+        (item) => (item.purchaseType || order.purchaseType || "self") === "self"
+      );
+      const selfRequiredQty =
+        orderItems.length > 0
+          ? selfItems.reduce((sum, item) => sum + (item.quantity || 1), 0)
+          : order.purchaseType === "gift"
+            ? 0
+            : (order.quantity || 1);
 
-      if (requiredQty > 0) {
+      if (selfRequiredQty > 0) {
         try {
-          // For gift orders, tags should remain unowned until claimed by the recipient
-          const tagOwner = order.purchaseType === "gift" ? null : (order.user || null);
+          const tagOwner = order.user || null;
           const found = await tagRepository.findAndAssignMultipleTags(
-            requiredQty,
+            selfRequiredQty,
             tagOwner,
             orderId,
             session,
-            giftMessageToSync,
+            null,
           );
 
           if (found && found.length > 0) {
             assignedTags.push(...found);
 
-            // Update order items with assigned tags
-            if (order.items && order.items.length > 0) {
+            // Update ONLY self order items with assigned tags
+            if (selfItems.length > 0) {
               let tagIndex = 0;
-              for (const item of order.items) {
+              for (const item of selfItems) {
                 const itemTagCount = item.quantity || 1;
                 const itemTags = found.slice(
                   tagIndex,
@@ -1511,10 +1617,13 @@ const confirmPaymentAndAssignTag = async (
         session,
       );
 
-      // ✅ Ensure PendingQuote(s) exist for PAID gift orders so admin can review and approve them
-      if (order.purchaseType === "gift") {
+      // ✅ Ensure 1 PendingQuote per physical gift unit exists for PAID gift/mixed orders
+      const hasGiftItems =
+        order.purchaseType === "gift" ||
+        orderItems.some((i) => i.purchaseType === "gift");
+      if (hasGiftItems) {
         try {
-          const existingPending = await PendingQuote.findOne({ order: orderId }).session(session);
+          const existingPending = await PendingQuote.findOne({ order: orderId, type: "gift" }).session(session);
           if (!existingPending) {
             let senderName = order.giftSenderName || null;
             if (!senderName && order.user) {
@@ -1525,42 +1634,101 @@ const confirmPaymentAndAssignTag = async (
               senderName = order.shippingAddress?.fullName || order.guestCustomer?.fullName || "A loved one";
             }
 
-            if (order.giftOption === "different" && Array.isArray(order.giftMessages) && order.giftMessages.length > 0) {
-              const docsToCreate = order.giftMessages
-                .filter((gm) => gm.message && typeof gm.message === "string" && gm.message.trim() !== "")
-                .map((gm, idx) => ({
-                  text: gm.message.trim(),
-                  user: order.user || null,
-                  order: orderId,
-                  type: "gift",
-                  author: gm.recipientName ? `For: ${gm.recipientName}` : senderName,
-                  recipientName: gm.recipientName || null,
-                  tagIndex: gm.tagIndex || idx + 1,
-                  status: "pending",
-                  category: "other",
-                }));
-              if (docsToCreate.length > 0) {
-                await PendingQuote.create(docsToCreate, { session, ordered: true });
-                logger.info(`💌 Created ${docsToCreate.length} pending gift quote(s) for paid order ${orderId}`);
+            const docsToCreate = [];
+            let runningTagIndex = 1;
+            const now = new Date();
+
+            if (orderItems.length > 0) {
+              for (let itemIdx = 0; itemIdx < orderItems.length; itemIdx++) {
+                const item = orderItems[itemIdx];
+                const isItemGift = (item.purchaseType || order.purchaseType) === "gift";
+                if (!isItemGift) continue;
+
+                const qty = Math.max(1, Number(item.quantity) || 1);
+                const itemMsgs = Array.isArray(item.giftMessages) && item.giftMessages.length > 0
+                  ? item.giftMessages
+                  : order.giftOption === "different" && Array.isArray(order.giftMessages)
+                    ? order.giftMessages
+                    : [];
+
+                if ((item.giftOption === "different" || order.giftOption === "different") && itemMsgs.length > 0) {
+                  for (let u = 0; u < qty; u++) {
+                    const gm = itemMsgs[u] || itemMsgs[0];
+                    const msgText = String(gm?.message || item.giftMessage || order.giftMessage || "").trim();
+                    if (!msgText) continue;
+                    docsToCreate.push({
+                      text: msgText,
+                      user: order.user || null,
+                      order: orderId,
+                      orderItemIndex: itemIdx,
+                      type: "gift",
+                      author: gm?.recipientName ? `For: ${gm.recipientName}` : senderName,
+                      recipientName: gm?.recipientName || null,
+                      giftSenderName: senderName,
+                      tagIndex: gm?.tagIndex || runningTagIndex,
+                      messageGroupHash: computeMessageGroupHash(orderId, msgText),
+                      status: "pending",
+                      assignmentStatus: "unassigned",
+                      category: "other",
+                      auditHistory: [{ action: "created", timestamp: now, newText: msgText }],
+                    });
+                    runningTagIndex += 1;
+                  }
+                } else {
+                  const msgText = String(item.giftMessage || order.giftMessage || "").trim();
+                  if (msgText) {
+                    const hash = computeMessageGroupHash(orderId, msgText);
+                    for (let u = 0; u < qty; u++) {
+                      docsToCreate.push({
+                        text: msgText,
+                        user: order.user || null,
+                        order: orderId,
+                        orderItemIndex: itemIdx,
+                        type: "gift",
+                        author: senderName,
+                        recipientName: null,
+                        giftSenderName: senderName,
+                        tagIndex: runningTagIndex,
+                        messageGroupHash: hash,
+                        status: "pending",
+                        assignmentStatus: "unassigned",
+                        category: "other",
+                        auditHistory: [{ action: "created", timestamp: now, newText: msgText }],
+                      });
+                      runningTagIndex += 1;
+                    }
+                  }
+                }
               }
             } else if (order.giftMessage && typeof order.giftMessage === "string" && order.giftMessage.trim() !== "") {
-              await PendingQuote.create(
-                [
-                  {
-                    text: order.giftMessage.trim(),
-                    user: order.user || null,
-                    order: orderId,
-                    type: "gift",
-                    author: senderName,
-                    status: "pending",
-                    category: "other",
-                  },
-                ],
-                { session, ordered: true }
-              );
-              logger.info(`💌 Created pending gift quote for paid order ${orderId}`);
+              const qty = Math.max(1, Number(order.quantity) || 1);
+              const msgText = order.giftMessage.trim();
+              const hash = computeMessageGroupHash(orderId, msgText);
+              for (let u = 0; u < qty; u++) {
+                docsToCreate.push({
+                  text: msgText,
+                  user: order.user || null,
+                  order: orderId,
+                  orderItemIndex: 0,
+                  type: "gift",
+                  author: senderName,
+                  giftSenderName: senderName,
+                  tagIndex: u + 1,
+                  messageGroupHash: hash,
+                  status: "pending",
+                  assignmentStatus: "unassigned",
+                  category: "other",
+                  auditHistory: [{ action: "created", timestamp: now, newText: msgText }],
+                });
+              }
+            }
+
+            if (docsToCreate.length > 0) {
+              await PendingQuote.create(docsToCreate, { session, ordered: true });
+              logger.info(`💌 Created ${docsToCreate.length} per-unit pending gift quote(s) for paid order ${orderId}`);
             }
           }
+          await giftWorkflowService.recalculateOrderGiftAndFulfillmentState(orderId, session);
         } catch (pendingErr) {
           logger.warn(`Could not create pending quote during confirmPayment for order ${orderId}: ${pendingErr.message}`);
         }
@@ -2343,8 +2511,9 @@ const updateOrder = async (id, payload, session = null, user = null) => {
 
   // ✅ 2. VALIDATE STATUS TRANSITION (MOVED UP FOR EARLY VALIDATION)
   const allowedTransitions = {
-    pending: ["assigned", "cancelled", "pending_assignment"],
-    pending_assignment: ["assigned", "cancelled"],
+    pending: ["assigned", "partially_assigned", "cancelled", "pending_assignment"],
+    pending_assignment: ["assigned", "partially_assigned", "cancelled"],
+    partially_assigned: ["assigned", "cancelled"],
     assigned: ["shipped", "cancelled"],
     shipped: ["delivered"],
     delivered: ["returned"],
@@ -2381,6 +2550,17 @@ const updateOrder = async (id, payload, session = null, user = null) => {
         throw new AppError(
           400,
           `Cannot ship order with incomplete tag assignment. Status: ${tagStatus}`,
+        );
+      }
+
+      // Unresolved pending or rejected gifts must block shipping
+      if (
+        order.giftMessageStatus &&
+        !["none", "approved"].includes(order.giftMessageStatus)
+      ) {
+        throw new AppError(
+          400,
+          `Cannot ship order while gift messages are unresolved (status: ${order.giftMessageStatus})`,
         );
       }
     }
@@ -2424,6 +2604,15 @@ const updateOrder = async (id, payload, session = null, user = null) => {
   if (payload.assignedTag) {
     if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) {
       throw new AppError(400, "Cannot assign a tag to an unpaid order");
+    }
+    const orderHasGift =
+      order.purchaseType === "gift" ||
+      (Array.isArray(order.items) && order.items.some((i) => i.purchaseType === "gift"));
+    if (orderHasGift) {
+      throw new AppError(
+        400,
+        "GIFT_ASSIGNMENT_REQUIRES_GIFT_WORKFLOW: Gift tag assignment must use the Gift Approval Workflow"
+      );
     }
 
     const tag = await tagRepository.findById(payload.assignedTag);
@@ -3219,6 +3408,42 @@ const updateShippingAddress = async (orderId, userId, shippingAddress) => {
  */
 const approveGiftMessage = async (orderId, adminNote = null) => {
   const order = await orderRepository.findById(orderId);
+  if (!order) {
+    throw new AppError(404, "Order not found");
+  }
+  if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) {
+    throw new AppError(
+      400,
+      "Cannot approve gift message for an unpaid, pending, or failed-payment order",
+      "UNPAID_GIFT_ORDER"
+    );
+  }
+
+  const pendingGifts = await PendingQuote.find({
+    order: orderId,
+    type: "gift",
+    status: "pending",
+  }).select("_id");
+
+  if (pendingGifts.length > 0) {
+    await giftWorkflowService.bulkApproveGifts({
+      giftIds: pendingGifts.map((g) => g._id.toString()),
+      adminNote,
+    });
+    return orderRepository.findById(orderId);
+  }
+
+  const anyGift = await PendingQuote.findOne({ order: orderId, type: "gift" });
+  if (anyGift) {
+    throw new AppError(400, `No pending gift messages to approve (current order status: ${order.giftMessageStatus})`);
+  }
+
+  // Fallback for legacy orders without PendingQuote records
+  return _legacyApproveGiftMessage(orderId, adminNote);
+};
+
+const _legacyApproveGiftMessage = async (orderId, adminNote = null) => {
+  const order = await orderRepository.findById(orderId);
 
   if (!order) {
     throw new AppError(404, "Order not found");
@@ -3420,8 +3645,20 @@ const rejectGiftMessage = async (orderId, adminNote = null) => {
     );
   }
 
-  if (order.paymentStatus !== PAYMENT_STATUS.SUCCEEDED) {
-    throw new AppError(400, "Cannot approve gift message for an unpaid order");
+  const pendingGifts = await PendingQuote.find({
+    order: orderId,
+    type: "gift",
+    status: "pending",
+  }).select("_id");
+
+  if (pendingGifts.length > 0) {
+    for (const g of pendingGifts) {
+      await giftWorkflowService.rejectGift(g._id, {
+        adminNote,
+        rejectionReason: adminNote,
+      });
+    }
+    return orderRepository.findById(orderId);
   }
 
   const giftMsg =
@@ -3451,7 +3688,7 @@ const rejectGiftMessage = async (orderId, adminNote = null) => {
 /**
  * Add Tag to Order (Admin)
  */
-const addTagToOrder = async (orderId, tagId) => {
+const addTagToOrder = async (orderId, tagId, giftId = null) => {
   const order = await orderRepository.findById(orderId);
 
   if (!order) {
@@ -3463,6 +3700,45 @@ const addTagToOrder = async (orderId, tagId) => {
   }
 
   ensureOrderTagsEditable(order);
+
+  // If caller explicitly targets a giftId, delegate to authoritative giftWorkflowService
+  if (giftId) {
+    const result = await giftWorkflowService.assignTagsBulk({
+      assignments: [{ giftId, tagId }],
+    });
+    if (result.failed && result.failed.length > 0) {
+      throw new AppError(result.failed[0].code || 400, result.failed[0].message);
+    }
+    return orderRepository.findById(orderId);
+  }
+
+  // Enforce Gift Approval Workflow for gift items: legacy addTagToOrder may ONLY assign unassigned "self" units
+  const orderItems = Array.isArray(order.items) ? order.items : [];
+  const selfItems = orderItems.filter(
+    (item) => (item.purchaseType || order.purchaseType || "self") === "self"
+  );
+  const selfRequired =
+    orderItems.length > 0
+      ? selfItems.reduce((sum, item) => sum + (item.quantity || 1), 0)
+      : order.purchaseType === "gift"
+        ? 0
+        : (order.quantity || 1);
+  const selfAssigned =
+    orderItems.length > 0
+      ? selfItems.reduce((sum, item) => sum + (item.assignedTags?.length || 0), 0)
+      : (order.assignedTags?.length || 0);
+
+  if (selfRequired === 0 || selfAssigned >= selfRequired) {
+    const hasGift =
+      order.purchaseType === "gift" ||
+      orderItems.some((item) => item.purchaseType === "gift");
+    if (hasGift) {
+      throw new AppError(
+        400,
+        "GIFT_ASSIGNMENT_REQUIRES_GIFT_WORKFLOW: Gift tags must be assigned through the Gift Approval Workflow with an approved giftId"
+      );
+    }
+  }
 
   const requiredQty = getOrderRequiredQty(order);
   const existingAssignedTags = order.assignedTags || [];

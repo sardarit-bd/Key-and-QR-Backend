@@ -49,6 +49,13 @@ const tagSchema = new mongoose.Schema(
       default: null,
     },
 
+    // Authoritative 1:1 link to the assigned Gift (PendingQuote with type: "gift")
+    assignedGiftId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "PendingQuote",
+      default: null,
+    },
+
     batchId: {
       type: String,
       default: null,
@@ -97,6 +104,9 @@ const tagSchema = new mongoose.Schema(
 tagSchema.index({ createdAt: -1 });
 tagSchema.index({ owner: 1, isActive: 1 });
 tagSchema.index({ isActive: 1, isActivated: 1, owner: 1, assignedOrderId: 1 });
+// Note: Unique partial index on assignedGiftId is created by post-audit migration script
+// only after audit confirms 0 conflicts.
+tagSchema.index({ assignedGiftId: 1 });
 
 const Tag = mongoose.model("Tag", tagSchema);
 export default Tag;

@@ -9,12 +9,12 @@ import Joi from "joi";
 export const updateOrderValidationSchema = Joi.object({
   // Fulfillment status
   fulfillmentStatus: Joi.string()
-    .valid("pending", "assigned", "shipped", "delivered", "cancelled", "returned")
+    .valid("pending", "partially_assigned", "assigned", "shipped", "delivered", "cancelled", "returned")
     .optional(),
 
   // Tag assignment
   tagAssignmentStatus: Joi.string()
-    .valid("none", "partial", "complete")
+    .valid("none", "pending_assignment", "partial", "complete")
     .optional(),
   assignedTag: Joi.string().optional().allow(null),
   assignedTags: Joi.array()

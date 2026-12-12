@@ -1,6 +1,7 @@
 import httpStatus from "../../constants/httpStatus.js";
 import AppError from "../../utils/AppError.js";
 import pendingQuoteRepository from "./pendingQuote.repository.js";
+import giftWorkflowService from "../gift/giftWorkflow.service.js";
 import quoteRepository from "../quote/quote.repository.js";
 import orderRepository from "../order/order.repository.js";
 import subscriptionRepository from "../subscription/subscription.repository.js";
@@ -208,8 +209,17 @@ const approveQuote = async (id, adminNote = null) => {
     throw new AppError(httpStatus.BAD_REQUEST, `Quote already ${pendingQuote.status}`);
   }
 
-  // Handle gift message quote approval
-  if (pendingQuote.type === "gift" || pendingQuote.order) {
+  // Handle gift message quote approval via authoritative giftWorkflowService
+  if (pendingQuote.type === "gift") {
+    const result = await giftWorkflowService.approveGift(id, { adminNote });
+    return {
+      pendingQuote: result.pendingQuote,
+      quote: result.quote,
+    };
+  }
+
+  // Handle legacy gift order quote approval (non-gift type with order ref)
+  if (pendingQuote.order) {
     if (!pendingQuote.order) {
       throw new AppError(
         httpStatus.BAD_REQUEST,
@@ -445,7 +455,15 @@ const rejectQuote = async (id, adminNote = null) => {
     throw new AppError(httpStatus.BAD_REQUEST, `Quote already ${pendingQuote.status}`);
   }
 
-  if (pendingQuote.type === "gift" || pendingQuote.order) {
+  if (pendingQuote.type === "gift") {
+    const result = await giftWorkflowService.rejectGift(id, {
+      adminNote,
+      rejectionReason: adminNote,
+    });
+    return result.pendingQuote;
+  }
+
+  if (pendingQuote.order) {
     if (!pendingQuote.order) {
       throw new AppError(
         httpStatus.BAD_REQUEST,
@@ -501,6 +519,18 @@ const rejectQuote = async (id, adminNote = null) => {
  * Never overwrites a different gift message already assigned to that tag.
  */
 const assignGiftToTag = async (pendingQuoteId, { tagId = null, tagCode = null } = {}) => {
+  const result = await giftWorkflowService.assignTagsBulk({
+    assignments: [{ giftId: pendingQuoteId, tagId, tagCode }],
+  });
+  if (result.failed && result.failed.length > 0) {
+    const err = result.failed[0];
+    throw new AppError(err.code || httpStatus.BAD_REQUEST, err.message);
+  }
+  return result.succeeded[0];
+};
+
+// Legacy implementation retained below as reference only — unreachable
+const _legacyAssignGiftToTag = async (pendingQuoteId, { tagId = null, tagCode = null } = {}) => {
   const pendingQuote = await pendingQuoteRepository.getPendingQuoteById(pendingQuoteId);
   if (!pendingQuote) {
     throw new AppError(httpStatus.NOT_FOUND, "Gift message not found");

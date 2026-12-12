@@ -19,6 +19,7 @@ import musicRoutes from "../modules/music/music.routes.js";
 import dashboardRoutes from "../modules/dashboard/dashboard.routes.js";
 import paymentRoutes from "../modules/payment/payment.routes.js";
 import notificationRoutes from "../modules/notification/notification.routes.js";
+import giftRoutes from "../modules/gift/gift.routes.js";
 
 const router = express.Router();
 
@@ -43,5 +44,6 @@ router.use("/music", musicRoutes);
 router.use("/dashboard", dashboardRoutes);
 router.use("/payment", paymentRoutes);
 router.use("/notifications", notificationRoutes);
+router.use("/gifts", giftRoutes);
 
 export default router;
