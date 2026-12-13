@@ -198,7 +198,6 @@ const quoteSchema = new mongoose.Schema(
 
 // Create index for faster random queries (excluding private personal gifts)
 quoteSchema.index({ category: 1, isActive: 1, isPersonalGift: 1 });
-quoteSchema.index({ tag: 1 });
 
 // Helpful for admin filtering later
 quoteSchema.index({ isActive: 1, allowReuse: 1, createdAt: -1 });

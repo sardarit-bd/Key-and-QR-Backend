@@ -42,8 +42,6 @@ const productCategorySchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-productCategorySchema.index({ slug: 1 }, { unique: true });
-productCategorySchema.index({ name: 1 }, { unique: true });
 productCategorySchema.index({ sortOrder: 1, isActive: 1 });
 
 const ProductCategory = mongoose.model("ProductCategory", productCategorySchema);

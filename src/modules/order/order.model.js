@@ -146,7 +146,6 @@ const orderSchema = new mongoose.Schema(
         isGuestOrder: {
             type: Boolean,
             default: false,
-            index: true,
         },
 
         // ============================================================
