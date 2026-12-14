@@ -25,7 +25,6 @@ const userSchema = new mongoose.Schema(
       unique: true,
       lowercase: true,
       trim: true,
-      index: true,
     },
 
     password: {
@@ -55,14 +54,10 @@ const userSchema = new mongoose.Schema(
 
     googleId: {
       type: String,
-      sparse: true,
-      index: true,
     },
 
     appleId: {
       type: String,
-      sparse: true,
-      index: true,
     },
 
     isEmailVerified: {
@@ -108,8 +103,6 @@ const userSchema = new mongoose.Schema(
     stripeCustomerId: {
       type: String,
       default: null,
-      index: true,
-      sparse: true,
     },
 
     // Subscription status
@@ -167,7 +160,6 @@ const userSchema = new mongoose.Schema(
 );
 
 // Indexes for better query performance
-userSchema.index({ email: 1 });
 userSchema.index({ googleId: 1 }, { sparse: true });
 userSchema.index({ appleId: 1 }, { sparse: true });
 userSchema.index({ provider: 1 });

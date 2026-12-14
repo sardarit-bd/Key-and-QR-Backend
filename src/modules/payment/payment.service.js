@@ -595,7 +595,7 @@ class PaymentService {
                 },
             },
             {
-                new: true,
+                returnDocument: "after",
                 runValidators: true,
             }
         ).lean();

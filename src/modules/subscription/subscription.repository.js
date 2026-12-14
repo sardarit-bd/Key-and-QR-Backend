@@ -16,7 +16,7 @@ const upsertSubscriptionByUserAndTag = async (userId, tagId, payload) => {
     query,
     payload,
     {
-      new: true,
+      returnDocument: "after",
       upsert: true,
       setDefaultsOnInsert: true,
     }
@@ -38,7 +38,7 @@ const findByCheckoutSessionId = async (stripeCheckoutSessionId) => {
 };
 
 const updateById = async (id, payload) => {
-  return Subscription.findByIdAndUpdate(id, payload, { new: true })
+  return Subscription.findByIdAndUpdate(id, payload, { returnDocument: "after" })
     .populate("tag", "tagCode subscriptionType owner isActivated isActive")
     .populate("user", "name email stripeCustomerId");
 };

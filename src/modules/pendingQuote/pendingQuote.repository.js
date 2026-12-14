@@ -111,7 +111,7 @@ const approveQuote = async (id, adminNote = null) => {
       approvedAt: new Date(),
       adminNote: adminNote,
     },
-    { new: true }
+    { returnDocument: "after" }
   );
   return updated;
 };
@@ -124,7 +124,7 @@ const rejectQuote = async (id, adminNote = null) => {
       rejectedAt: new Date(),
       adminNote: adminNote,
     },
-    { new: true }
+    { returnDocument: "after" }
   );
   return updated;
 };

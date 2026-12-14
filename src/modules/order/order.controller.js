@@ -381,7 +381,7 @@ const rejectGiftMessage = catchAsync(async (req, res) => {
  */
 const addTagToOrder = catchAsync(async (req, res) => {
     const { id } = req.params;
-    const { tagId } = req.body;
+    const { tagId, giftId } = req.body;
 
     if (!mongoose.Types.ObjectId.isValid(id)) {
         throw new AppError(httpStatus.BAD_REQUEST, "Invalid order ID format");
@@ -389,8 +389,11 @@ const addTagToOrder = catchAsync(async (req, res) => {
     if (!tagId || !mongoose.Types.ObjectId.isValid(tagId)) {
         throw new AppError(httpStatus.BAD_REQUEST, "Invalid tag ID format");
     }
+    if (giftId !== undefined && giftId !== null && giftId !== "" && !mongoose.Types.ObjectId.isValid(giftId)) {
+        throw new AppError(httpStatus.BAD_REQUEST, "Invalid gift ID format");
+    }
 
-    const result = await orderService.addTagToOrder(id, tagId);
+    const result = await orderService.addTagToOrder(id, tagId, giftId || null);
 
     sendResponse(res, {
         statusCode: httpStatus.OK,

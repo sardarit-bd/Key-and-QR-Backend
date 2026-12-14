@@ -1,6 +1,7 @@
 import httpStatus from "../../constants/httpStatus.js";
 import AppError from "../../utils/AppError.js";
 import pendingQuoteRepository from "./pendingQuote.repository.js";
+import giftWorkflowService from "../gift/giftWorkflow.service.js";
 import quoteRepository from "../quote/quote.repository.js";
 import orderRepository from "../order/order.repository.js";
 import subscriptionRepository from "../subscription/subscription.repository.js";
@@ -208,8 +209,17 @@ const approveQuote = async (id, adminNote = null) => {
     throw new AppError(httpStatus.BAD_REQUEST, `Quote already ${pendingQuote.status}`);
   }
 
-  // Handle gift message quote approval
-  if (pendingQuote.type === "gift" || pendingQuote.order) {
+  // Handle gift message quote approval via authoritative giftWorkflowService
+  if (pendingQuote.type === "gift") {
+    const result = await giftWorkflowService.approveGift(id, { adminNote });
+    return {
+      pendingQuote: result.pendingQuote,
+      quote: result.quote,
+    };
+  }
+
+  // Handle legacy gift order quote approval (non-gift type with order ref)
+  if (pendingQuote.order) {
     if (!pendingQuote.order) {
       throw new AppError(
         httpStatus.BAD_REQUEST,
@@ -348,7 +358,7 @@ const approveQuote = async (id, adminNote = null) => {
               priority: 100,
               isActive: true,
             },
-            { upsert: true, new: true, setDefaultsOnInsert: true }
+            { upsert: true, returnDocument: "after", setDefaultsOnInsert: true }
           );
         } else {
           for (const tagId of allTags) {
@@ -365,7 +375,7 @@ const approveQuote = async (id, adminNote = null) => {
                 priority: 100,
                 isActive: true,
               },
-              { upsert: true, new: true, setDefaultsOnInsert: true }
+              { upsert: true, returnDocument: "after", setDefaultsOnInsert: true }
             );
           }
         }
@@ -445,7 +455,15 @@ const rejectQuote = async (id, adminNote = null) => {
     throw new AppError(httpStatus.BAD_REQUEST, `Quote already ${pendingQuote.status}`);
   }
 
-  if (pendingQuote.type === "gift" || pendingQuote.order) {
+  if (pendingQuote.type === "gift") {
+    const result = await giftWorkflowService.rejectGift(id, {
+      adminNote,
+      rejectionReason: adminNote,
+    });
+    return result.pendingQuote;
+  }
+
+  if (pendingQuote.order) {
     if (!pendingQuote.order) {
       throw new AppError(
         httpStatus.BAD_REQUEST,
@@ -501,128 +519,14 @@ const rejectQuote = async (id, adminNote = null) => {
  * Never overwrites a different gift message already assigned to that tag.
  */
 const assignGiftToTag = async (pendingQuoteId, { tagId = null, tagCode = null } = {}) => {
-  const pendingQuote = await pendingQuoteRepository.getPendingQuoteById(pendingQuoteId);
-  if (!pendingQuote) {
-    throw new AppError(httpStatus.NOT_FOUND, "Gift message not found");
-  }
-  if (pendingQuote.type !== "gift") {
-    throw new AppError(httpStatus.BAD_REQUEST, "Only gift messages can be assigned via this endpoint");
-  }
-  if (pendingQuote.status !== "approved") {
-    throw new AppError(
-      httpStatus.BAD_REQUEST,
-      "Gift message must be approved before assigning to a physical QR tag"
-    );
-  }
-  if (!pendingQuote.order) {
-    throw new AppError(httpStatus.BAD_REQUEST, "Gift message has no associated paid order", "UNPAID_GIFT_ORDER");
-  }
-
-  const order = await orderRepository.findById(pendingQuote.order);
-  if (!order || order.paymentStatus !== "paid") {
-    throw new AppError(
-      httpStatus.BAD_REQUEST,
-      "Cannot assign gift message for an unpaid order",
-      "UNPAID_GIFT_ORDER"
-    );
-  }
-
-  let targetTag = null;
-  if (tagId) {
-    targetTag = await Tag.findById(tagId);
-  } else if (tagCode && typeof tagCode === "string") {
-    targetTag = await Tag.findOne({ tagCode: tagCode.trim() });
-  }
-  if (!targetTag) {
-    throw new AppError(httpStatus.NOT_FOUND, "Physical QR tag not found");
-  }
-  if (!targetTag.isActive) {
-    throw new AppError(httpStatus.BAD_REQUEST, "Cannot assign a gift to an inactive QR tag");
-  }
-
-  // Resolve the approved Gift Quote for this order (and tagIndex if applicable)
-  const quoteLookup = { order: order._id, isGift: true };
-  if (order.giftOption === "different" && pendingQuote.tagIndex) {
-    quoteLookup.tagIndex = pendingQuote.tagIndex;
-  }
-  const giftQuote = await Quote.findOne(quoteLookup);
-  if (!giftQuote) {
-    throw new AppError(httpStatus.NOT_FOUND, "Approved gift quote record not found");
-  }
-
-  // Non-overwriting check: refuse if this tag already has a DIFFERENT active gift message assigned
-  const existingTagGiftAssignments = await QuoteAssignment.find({
-    tag: targetTag._id,
-    assignmentType: "tag",
-    isActive: true,
-  }).populate("quote", "isGift isPersonalGift order text");
-
-  const conflictingGift = existingTagGiftAssignments.find(
-    (a) =>
-      a.quote &&
-      (a.quote.isGift || a.quote.isPersonalGift) &&
-      a.quote._id.toString() !== giftQuote._id.toString()
-  );
-
-  if (
-    conflictingGift ||
-    (targetTag.assignedOrderId &&
-      targetTag.assignedOrderId.toString() !== order._id.toString() &&
-      targetTag.personalMessage &&
-      targetTag.personalMessage.trim() !== pendingQuote.text.trim())
-  ) {
-    throw new AppError(
-      httpStatus.CONFLICT,
-      "This physical QR tag already has a different gift message assigned. Choose another tag to avoid overwriting.",
-      "TAG_ALREADY_HAS_GIFT"
-    );
-  }
-
-  // Create/activate assignment scoped by (quote, tag) so other assignments are never overwritten
-  await QuoteAssignment.findOneAndUpdate(
-    { quote: giftQuote._id, tag: targetTag._id, assignmentType: "tag" },
-    {
-      quote: giftQuote._id,
-      tag: targetTag._id,
-      assignmentType: "tag",
-      priority: 100,
-      isActive: true,
-    },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
-  );
-
-  // Update physical tag with gift message & order link (preserving first-scan ceremony)
-  await Tag.findByIdAndUpdate(targetTag._id, {
-    personalMessage: pendingQuote.text,
-    assignedOrderId: order._id,
-    status: "assigned",
-    giftOpenedAt: null,
+  const result = await giftWorkflowService.assignTagsBulk({
+    assignments: [{ giftId: pendingQuoteId, tagId, tagCode }],
   });
-
-  // Add tag to order.assignedTags without overwriting previously assigned tags
-  const alreadyLinked = (order.assignedTags || []).some(
-    (entry) => (entry?.tag?._id || entry?.tag || entry)?.toString() === targetTag._id.toString()
-  );
-  if (!alreadyLinked) {
-    await orderRepository.updateOrder(order._id, {
-      $push: {
-        assignedTags: {
-          tag: targetTag._id,
-          assignedAt: new Date(),
-          assignedBy: "admin",
-        },
-      },
-      tagAssignmentStatus: "complete",
-    });
+  if (result.failed && result.failed.length > 0) {
+    const err = result.failed[0];
+    throw new AppError(err.code || httpStatus.BAD_REQUEST, err.message);
   }
-
-  return {
-    pendingQuoteId: pendingQuote._id,
-    quoteId: giftQuote._id,
-    orderId: order._id,
-    tagId: targetTag._id,
-    tagCode: targetTag.tagCode,
-  };
+  return result.succeeded[0];
 };
 
 const deletePendingQuote = async (id) => {

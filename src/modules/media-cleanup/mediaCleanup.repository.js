@@ -17,7 +17,7 @@ const markCleanupDone = async (id) => {
   return MediaCleanup.findByIdAndUpdate(
     id,
     { status: "done", lastError: null },
-    { new: true }
+    { returnDocument: "after" }
   );
 };
 
@@ -29,7 +29,7 @@ const markCleanupFailed = async (id, errorMessage) => {
       $inc: { retryCount: 1 },
       lastError: errorMessage,
     },
-    { new: true }
+    { returnDocument: "after" }
   );
 };
 

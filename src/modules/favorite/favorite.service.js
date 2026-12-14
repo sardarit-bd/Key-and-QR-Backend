@@ -124,7 +124,7 @@ const reserveFreeProductSlots = async (userId, delta, session = null) => {
         {
             $inc: { activeProductCount: delta },
         },
-        session ? { new: true, session } : { new: true }
+        session ? { returnDocument: "after", session } : { returnDocument: "after" }
     );
 
     if (!reserved) {

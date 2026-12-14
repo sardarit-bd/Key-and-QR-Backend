@@ -76,8 +76,6 @@ const categorySchema = new mongoose.Schema(
 );
 
 categorySchema.index({ sortOrder: 1, isActive: 1 });
-categorySchema.index({ slug: 1 }, { unique: true });
-categorySchema.index({ name: 1 }, { unique: true });
 
 const Category = mongoose.model("Category", categorySchema);
 export default Category;

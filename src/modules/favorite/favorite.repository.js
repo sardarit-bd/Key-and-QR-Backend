@@ -220,7 +220,7 @@ const softDeleteFavorite = (id, userId, session = null) => {
         {
             isDeleted: true,
         },
-        session ? { new: true, session } : { new: true }
+        session ? { returnDocument: "after", session } : { returnDocument: "after" }
     );
 };
 

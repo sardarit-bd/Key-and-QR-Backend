@@ -87,7 +87,7 @@ const findById = (id) => {
  * Update Quote
  */
 const updateQuote = (id, payload) => {
-  return Quote.findByIdAndUpdate(id, payload, { new: true });
+  return Quote.findByIdAndUpdate(id, payload, { returnDocument: "after" });
 };
 
 /**
@@ -107,7 +107,7 @@ const toggleActive = async (id) => {
   return Quote.findByIdAndUpdate(
     id,
     { isActive: !quote.isActive },
-    { new: true }
+    { returnDocument: "after" }
   );
 };
 
@@ -121,7 +121,7 @@ const toggleHero = async (id) => {
   return Quote.findByIdAndUpdate(
     id,
     { isHero: !quote.isHero },
-    { new: true }
+    { returnDocument: "after" }
   );
 };
 

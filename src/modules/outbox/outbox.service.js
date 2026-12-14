@@ -132,7 +132,7 @@ export const replayFailedOutboxEvent = async (outboxEventId) => {
         maxAttempts: nextMaxAttempts,
       },
     },
-    { new: true }
+    { returnDocument: "after" }
   ).lean();
 
   if (!updated) {

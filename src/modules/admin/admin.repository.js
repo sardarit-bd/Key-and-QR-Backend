@@ -86,7 +86,7 @@ const getUserById = async (id) => {
 };
 
 const updateUserRole = async (id, role) => {
-    return User.findByIdAndUpdate(id, { role }, { new: true });
+    return User.findByIdAndUpdate(id, { role }, { returnDocument: "after" });
 };
 
 const updateAdminProfile = async (id, payload) => {
@@ -94,19 +94,19 @@ const updateAdminProfile = async (id, payload) => {
 };
 
 const deleteUser = async (id) => {
-    return User.findByIdAndUpdate(id, { isDeleted: true }, { new: true });
+    return User.findByIdAndUpdate(id, { isDeleted: true }, { returnDocument: "after" });
 };
 
 const suspendUser = async (id) => {
-    return User.findByIdAndUpdate(id, { isSuspended: true }, { new: true }).select("-password -passwordResetToken -passwordResetExpires -refreshToken");
+    return User.findByIdAndUpdate(id, { isSuspended: true }, { returnDocument: "after" }).select("-password -passwordResetToken -passwordResetExpires -refreshToken");
 };
 
 const activateUser = async (id) => {
-    return User.findByIdAndUpdate(id, { isSuspended: false, isDeleted: false }, { new: true }).select("-password -passwordResetToken -passwordResetExpires -refreshToken");
+    return User.findByIdAndUpdate(id, { isSuspended: false, isDeleted: false }, { returnDocument: "after" }).select("-password -passwordResetToken -passwordResetExpires -refreshToken");
 };
 
 const updateUser = async (id, updates) => {
-    return User.findByIdAndUpdate(id, updates, { new: true }).select("-password -passwordResetToken -passwordResetExpires -refreshToken");
+    return User.findByIdAndUpdate(id, updates, { returnDocument: "after" }).select("-password -passwordResetToken -passwordResetExpires -refreshToken");
 };
 
 /**

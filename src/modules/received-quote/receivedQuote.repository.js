@@ -219,7 +219,7 @@ const updateReadStatus = async (id, isRead, userId = null) => {
   return ReceivedQuote.findOneAndUpdate(
     filter,
     { isRead },
-    { new: true, runValidators: true }
+    { returnDocument: "after", runValidators: true }
   );
 };
 
@@ -230,7 +230,7 @@ const updateFavoriteSnapshot = async (id, isFavorite, userId = null) => {
   return ReceivedQuote.findOneAndUpdate(
     filter,
     { isFavoriteSnapshot: isFavorite },
-    { new: true, runValidators: true }
+    { returnDocument: "after", runValidators: true }
   );
 };
 
