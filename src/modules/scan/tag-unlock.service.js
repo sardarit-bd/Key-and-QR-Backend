@@ -309,6 +309,18 @@ const resolveGiftDedication = async (tag) => {
  * 
  * CRITICAL: Zero writes to PublicScan, ScanHistory, or ReceivedQuote. Zero streak updates.
  */
+/**
+ * Returns true if a historical Scan/ReceivedQuote record occurred on or after
+ * the tag's most recent admin reset boundary (or if the tag has never been reset).
+ * Prevents a resold tag from inheriting a previous customer's quote or 24h cooldown
+ * without deleting historical Scan or ReceivedQuote records.
+ */
+const isRecordAfterTagReset = (recordDate, resetAt) => {
+    if (!resetAt) return true;
+    if (!recordDate) return false;
+    return new Date(recordDate).getTime() >= new Date(resetAt).getTime();
+};
+
 const publicUnlock = async (tagCode, user = null, tzOrReq = null) => {
     // 0. Validate QR Code format
     if (!tagCode || typeof tagCode !== "string" || !tagCode.trim()) {
@@ -419,7 +431,12 @@ const publicUnlock = async (tagCode, user = null, tzOrReq = null) => {
 
     // Always fetch the most recent scan on this tag so "View Current Quote" works even after 24h passes
     const lastTagScan = await scanRepository.getLastScan(tag._id);
-    if (lastTagScan?.quote && lastTagScan.quote.isActive !== false && !lastTagScan.quote.isPersonalGift) {
+    if (
+        lastTagScan?.quote &&
+        lastTagScan.quote.isActive !== false &&
+        !lastTagScan.quote.isPersonalGift &&
+        isRecordAfterTagReset(lastTagScan.createdAt, tag.resetAt)
+    ) {
         latestRevealedQuote = lastTagScan.quote;
         latestRevealedAt = lastTagScan.createdAt ? new Date(lastTagScan.createdAt) : null;
         latestSource = lastTagScan.sourceType || "scan";
@@ -433,9 +450,18 @@ const publicUnlock = async (tagCode, user = null, tzOrReq = null) => {
         }
         if (authUserId && usedToday === 0) {
             const recentReceived = await receivedQuoteRepository.getQuotesWithin24Hours(authUserId, tag._id);
-            if (recentReceived && recentReceived.length > 0 && recentReceived[0]?.quote && !recentReceived[0].quote.isPersonalGift) {
+            const recAt = recentReceived?.[0]?.receivedAt
+                ? new Date(recentReceived[0].receivedAt)
+                : (recentReceived?.[0]?.createdAt ? new Date(recentReceived[0].createdAt) : null);
+            if (
+                recentReceived &&
+                recentReceived.length > 0 &&
+                recentReceived[0]?.quote &&
+                !recentReceived[0].quote.isPersonalGift &&
+                isRecordAfterTagReset(recAt, tag.resetAt)
+            ) {
                 latestRevealedQuote = recentReceived[0].quote;
-                latestRevealedAt = recentReceived[0].receivedAt ? new Date(recentReceived[0].receivedAt) : new Date(recentReceived[0].createdAt);
+                latestRevealedAt = recAt;
                 latestSource = recentReceived[0].source || "scan";
                 if (latestRevealedAt && nowMs - latestRevealedAt.getTime() < ROLLING_24H_MS) {
                     usedToday = 1;
@@ -664,7 +690,12 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
     const nowMs = Date.now();
 
     const lastTagScan = await scanRepository.getLastScan(tag._id);
-    if (lastTagScan?.quote && lastTagScan.quote.isActive !== false && !lastTagScan.quote.isPersonalGift) {
+    if (
+        lastTagScan?.quote &&
+        lastTagScan.quote.isActive !== false &&
+        !lastTagScan.quote.isPersonalGift &&
+        isRecordAfterTagReset(lastTagScan.createdAt, tag.resetAt)
+    ) {
         const scanAt = lastTagScan.createdAt ? new Date(lastTagScan.createdAt) : null;
         if (scanAt && nowMs - scanAt.getTime() < ROLLING_24H_MS) {
             existingActiveQuote = lastTagScan.quote;
@@ -678,7 +709,7 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
             const recentReceived = await receivedQuoteRepository.getQuotesWithin24Hours(authUserId || tag.owner || null, tag._id);
             if (recentReceived && recentReceived.length > 0 && recentReceived[0]?.quote && !recentReceived[0].quote.isPersonalGift) {
                 const recAt = recentReceived[0].receivedAt ? new Date(recentReceived[0].receivedAt) : new Date(recentReceived[0].createdAt);
-                if (recAt && nowMs - recAt.getTime() < ROLLING_24H_MS) {
+                if (recAt && isRecordAfterTagReset(recAt, tag.resetAt) && nowMs - recAt.getTime() < ROLLING_24H_MS) {
                     existingActiveQuote = recentReceived[0].quote;
                     existingActiveAt = recAt;
                     existingSourceType = recentReceived[0].source || "scan";
@@ -1188,4 +1219,5 @@ export default {
     markGiftOpened,
     unlockTag,
     getAssignedQuote,
+    isRecordAfterTagReset,
 };

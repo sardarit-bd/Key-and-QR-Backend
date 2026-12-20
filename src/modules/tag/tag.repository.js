@@ -353,6 +353,7 @@ const findAndAssignMultipleTags = async (limit = 10, userId, orderId, session = 
         owner: null,
         isActive: true,
         isActivated: false,
+        assignedOrderId: null,
         _id: { $nin: assignedTagIds.concat(assignedTags) },
       },
       updateFields,
@@ -403,7 +404,18 @@ const getAssignedTagIdsFromActiveOrders = async (session = null) => {
   ]);
 
   const tagIds = result.length > 0 ? result[0].tags : [];
-  return tagIds.map(id => id.toString());
+  if (tagIds.length === 0) return [];
+
+  // Reconcile against authoritative Tag.assignedOrderId so historical Order
+  // references never block a reset/resold Tag from returning to available inventory.
+  const activeTagQuery = Tag.find({
+    _id: { $in: tagIds },
+    assignedOrderId: { $ne: null },
+  }).select("_id");
+  if (session) activeTagQuery.session(session);
+  const activelyAssignedTags = await activeTagQuery;
+
+  return activelyAssignedTags.map((t) => t._id.toString());
 };
 
 /**
@@ -417,6 +429,7 @@ const countUnassignedTags = async () => {
     owner: null,
     isActive: true,
     isActivated: false,
+    assignedOrderId: null,
     _id: { $nin: assignedTagIds },
   });
 };
@@ -433,6 +446,7 @@ const getTagAvailabilityStatus = async () => {
     owner: null,
     isActive: true,
     isActivated: false,
+    assignedOrderId: null,
     _id: { $nin: assignedTagIds },
   });
 

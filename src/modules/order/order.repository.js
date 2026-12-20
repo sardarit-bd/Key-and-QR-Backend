@@ -69,8 +69,8 @@ const findById = (id) => {
     return Order.findById(id)
         .populate("product")  // Legacy
         .populate("items.product")
-        .populate("assignedTag", "tagCode")  // Legacy
-        .populate("assignedTags.tag", "tagCode")  // Legacy
+        .populate("assignedTag", "tagCode assignedOrderId isActivated")  // Legacy
+        .populate("assignedTags.tag", "tagCode assignedOrderId isActivated")  // Legacy
         .lean();
 };
 
@@ -80,8 +80,8 @@ const updateOrder = (id, payload, session = null) => {
     return Order.findByIdAndUpdate(id, payload, options)
         .populate("product")
         .populate("items.product")
-        .populate("assignedTag", "tagCode")
-        .populate("assignedTags.tag", "tagCode")
+        .populate("assignedTag", "tagCode assignedOrderId isActivated")
+        .populate("assignedTags.tag", "tagCode assignedOrderId isActivated")
         .lean();
 };
 
@@ -89,8 +89,8 @@ const findByUser = (userId) => {
     return Order.find({ user: userId })
         .populate("product")
         .populate("items.product")
-        .populate("assignedTag", "tagCode")
-        .populate("assignedTags.tag", "tagCode")
+        .populate("assignedTag", "tagCode assignedOrderId isActivated")
+        .populate("assignedTags.tag", "tagCode assignedOrderId isActivated")
         .sort({ createdAt: -1 })
         .lean();
 };
@@ -102,8 +102,8 @@ const findByGuestEmail = (email) => {
     })
         .populate("product")
         .populate("items.product")
-        .populate("assignedTag", "tagCode")
-        .populate("assignedTags.tag", "tagCode")
+        .populate("assignedTag", "tagCode assignedOrderId isActivated")
+        .populate("assignedTags.tag", "tagCode assignedOrderId isActivated")
         .sort({ createdAt: -1 })
         .lean();
 };
@@ -116,8 +116,8 @@ const findByIdAndGuestEmail = (id, email) => {
     })
         .populate("product")
         .populate("items.product")
-        .populate("assignedTag", "tagCode")
-        .populate("assignedTags.tag", "tagCode")
+        .populate("assignedTag", "tagCode assignedOrderId isActivated")
+        .populate("assignedTags.tag", "tagCode assignedOrderId isActivated")
         .lean();
 };
 
@@ -126,8 +126,8 @@ const findByIdWithDetails = (id) => {
         .populate("user", "name email")
         .populate("product", "name price image description")
         .populate("items.product", "name price image description")
-        .populate("assignedTag", "tagCode")
-        .populate("assignedTags.tag", "tagCode")
+        .populate("assignedTag", "tagCode assignedOrderId isActivated")
+        .populate("assignedTags.tag", "tagCode assignedOrderId isActivated")
         .lean();
 };
 

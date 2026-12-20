@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import mongoose from "mongoose";
 import { ZipArchive } from "archiver";
 import QRCode from "qrcode";
 import httpStatus from "../../constants/httpStatus.js";
@@ -7,6 +8,8 @@ import tagRepository from "./tag.repository.js";
 import logger from "../../utils/logger.js";
 import Tag from "./tag.model.js";
 import TagBatch from "./tagBatch.model.js";
+import QuoteAssignment from "../quoteAssignment/quoteAssignment.model.js";
+import PendingQuote from "../../models/pendingQuote.model.js";
 import env from "../../config/env.js";
 
 import User from "../../models/user.model.js";
@@ -1062,6 +1065,118 @@ const getTagDashboardStats = async () => {
   );
 };
 
+/**
+ * Canonical unused field reset payload for returning a physical QR Tag
+ * to resellable unused inventory while preserving tagCode, batchId, and _id.
+ */
+const CANONICAL_UNUSED_TAG_FIELDS = Object.freeze({
+  owner: null,
+  isActivated: false,
+  isActive: true,
+  subscriptionType: "free",
+  activatedAt: null,
+  personalMessage: null,
+  assignedOrderId: null,
+  assignedGiftId: null,
+  defaultCategory: null,
+  firstRevealCompleted: false,
+  giftOpenedAt: null,
+  lastRevealedAt: null,
+  giftClaimedAt: null,
+  giftBuyer: null,
+});
+
+/**
+ * Authoritative admin reset: returns an existing physical QR Tag to its
+ * canonical unused state so it can be resold without exposing previous
+ * customer ownership, category, gift, or active quote assignments.
+ * Preserves tagCode, batchId, financial/order history, and unrelated quotes.
+ */
+const resetTagToUnused = async (id) => {
+  if (!id || !mongoose.Types.ObjectId.isValid(String(id))) {
+    throw new AppError(httpStatus.BAD_REQUEST, "Invalid tag ID", "INVALID_TAG_ID");
+  }
+
+  const existingTag = await Tag.findById(id);
+  if (!existingTag) {
+    throw new AppError(httpStatus.NOT_FOUND, "Tag not found", "TAG_NOT_FOUND");
+  }
+
+  const resetTimestamp = new Date();
+  const pendingQuoteFilter = existingTag.assignedGiftId
+    ? {
+        $or: [
+          { _id: existingTag.assignedGiftId },
+          { assignedTag: existingTag._id },
+        ],
+      }
+    : { assignedTag: existingTag._id };
+
+  const executeReset = async (session) => {
+    const opts = { session };
+
+    // 1. Remove active tag-scoped QuoteAssignments (preserves Quote documents & other tags)
+    await QuoteAssignment.deleteMany({ tag: existingTag._id }, opts);
+
+    // 2. Consistently release any PendingQuote linked via Tag.assignedGiftId or PendingQuote.assignedTag
+    //    without altering approval/rejection status, auditHistory, or historical gift text.
+    await PendingQuote.updateMany(
+      pendingQuoteFilter,
+      {
+        $set: {
+          assignedTag: null,
+          assignmentStatus: "unassigned",
+          assignedAt: null,
+          assignedBy: null,
+        },
+      },
+      opts
+    );
+
+    // 3. Reset Tag document to canonical unused state (preserving tagCode & batchId)
+    //    and record resetAt boundary so previous Scan/ReceivedQuote records do not leak.
+    const updatedTag = await Tag.findByIdAndUpdate(
+      existingTag._id,
+      {
+        $set: {
+          ...CANONICAL_UNUSED_TAG_FIELDS,
+          resetAt: resetTimestamp,
+        },
+      },
+      { returnDocument: "after", ...opts }
+    );
+
+    return updatedTag;
+  };
+
+  let session = null;
+  try {
+    session = await mongoose.startSession();
+    let result = null;
+    await session.withTransaction(async () => {
+      result = await executeReset(session);
+    });
+    logger.info(`[TagService] Reset tag ${existingTag.tagCode} (${existingTag._id}) to canonical unused state`);
+    return result;
+  } catch (err) {
+    const isTxnUnsupported =
+      err?.code === 20 ||
+      /Transaction numbers are only allowed on a replica set/i.test(err?.message || "");
+    if (isTxnUnsupported) {
+      throw new AppError(
+        503,
+        "Atomic tag reset requires MongoDB transaction support (replica set)",
+        "TRANSACTION_UNSUPPORTED"
+      );
+    }
+    throw err;
+  } finally {
+    if (session) {
+      await session.endSession();
+    }
+  }
+};
+
 // ================================
 // EXPORTS
 // ================================
@@ -1073,6 +1188,7 @@ export default {
   getTagByCode,
   updateTag,
   deleteTag,
+  resetTagToUnused,
   activateTag,
   connectTagToAccount,
   getUnusedTag,
