@@ -143,6 +143,14 @@ router.get(
   tagController.getAllTags
 );
 
+// Reset tag to canonical unused state (for returned physical products)
+router.post(
+  "/:id/reset-unused",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  tagController.resetTagToUnused
+);
+
 // Update tag
 router.patch(
   "/:id",

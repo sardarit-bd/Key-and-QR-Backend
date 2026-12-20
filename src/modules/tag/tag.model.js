@@ -97,6 +97,14 @@ const tagSchema = new mongoose.Schema(
       ref: "User",
       default: null,
     },
+
+    // Timestamp of the most recent admin reset-to-unused operation.
+    // Used as a boundary so previous customers' Scan/ReceivedQuote records
+    // do not leak into a resold tag's cooldown or latestQuote state.
+    resetAt: {
+      type: Date,
+      default: null,
+    },
   },
   { timestamps: true }
 );

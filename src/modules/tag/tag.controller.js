@@ -376,12 +376,24 @@ const getTagStats = catchAsync(async (req, res) => {
   });
 });
 
+const resetTagToUnused = catchAsync(async (req, res) => {
+  const result = await tagService.resetTagToUnused(req.params.id);
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Tag reset to unused state successfully",
+    data: result,
+  });
+});
+
 export default {
   createTag,
   getAllTags,
   getTagByCode,
   updateTag,
   deleteTag,
+  resetTagToUnused,
   activateTag,
   connectTag,
   resolveTag,

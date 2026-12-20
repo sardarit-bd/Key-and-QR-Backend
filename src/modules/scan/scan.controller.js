@@ -90,15 +90,19 @@ const getLastUnlock = catchAsync(async (req, res) => {
     }
 
     const lastScan = await scanRepository.getLastScan(tag._id);
+    const validLastScan =
+        lastScan && scanService.isRecordAfterTagReset(lastScan.createdAt, tag.resetAt)
+            ? lastScan
+            : null;
 
     sendResponse(res, {
         statusCode: httpStatus.OK,
         success: true,
-        data: lastScan ? {
-            quote: lastScan.quote?.text,
-            category: lastScan.category,
-            scannedAt: lastScan.createdAt,
-            scanDateKey: lastScan.scanDateKey,
+        data: validLastScan ? {
+            quote: validLastScan.quote?.text,
+            category: validLastScan.category,
+            scannedAt: validLastScan.createdAt,
+            scanDateKey: validLastScan.scanDateKey,
         } : null,
     });
 });
