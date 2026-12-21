@@ -45,11 +45,6 @@ const tagBatchSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
-    isArchived: {
-      type: Boolean,
-      default: false,
-      index: true,
-    },
   },
   { timestamps: true }
 );

@@ -82,12 +82,20 @@ router.get(
   tagController.exportBatchZip
 );
 
-// Delete batch eligible tags
+// Permanently delete batch and its unused tags
+router.delete(
+  "/batches/:batchId",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  tagController.deleteBatch
+);
+
+// Legacy alias for permanent batch deletion
 router.delete(
   "/batches/:batchId/tags",
   auth(roles.ADMIN),
   roleMiddleware(roles.ADMIN),
-  tagController.deleteBatchTags
+  tagController.deleteBatch
 );
 
 // Bulk delete selected tags
