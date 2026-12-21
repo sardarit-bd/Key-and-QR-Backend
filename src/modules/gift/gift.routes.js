@@ -9,6 +9,17 @@ import sanitizeBody from "../../middlewares/sanitize.middleware.js";
 
 const router = express.Router();
 
+const createManualGiftSchema = Joi.object({
+  text: Joi.string().trim().min(1).max(500).required(),
+  giftSenderName: Joi.string().trim().min(1).max(100).required(),
+  senderEmail: Joi.string().trim().email().max(200).allow("", null).optional(),
+  recipientName: Joi.string().trim().min(1).max(100).required(),
+  recipientEmail: Joi.string().trim().email().max(200).allow("", null).optional(),
+  userId: Joi.string().trim().hex().length(24).allow("", null).optional(),
+  category: Joi.string().trim().max(100).allow("", null).optional(),
+  adminNote: Joi.string().trim().max(500).allow("", null).optional(),
+});
+
 const bulkApproveSchema = Joi.object({
   giftIds: Joi.array().items(Joi.string().trim().required()).min(1).max(50).required(),
   adminNote: Joi.string().trim().max(500).allow("", null).optional(),
@@ -47,6 +58,15 @@ router.get(
   auth(),
   roleMiddleware(roles.ADMIN, roles.MODERATOR),
   giftController.getGroupedGifts
+);
+
+router.post(
+  "/manual",
+  auth(),
+  roleMiddleware(roles.ADMIN, roles.MODERATOR),
+  sanitizeBody,
+  validateRequest(createManualGiftSchema),
+  giftController.createManualGift
 );
 
 router.post(
