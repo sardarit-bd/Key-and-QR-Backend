@@ -324,17 +324,22 @@ const exportBatchZip = catchAsync(async (req, res) => {
   await tagService.streamBatchZip(batchId, res);
 });
 
-const deleteBatchTags = catchAsync(async (req, res) => {
+const deleteBatch = catchAsync(async (req, res) => {
   const { batchId } = req.params;
-  const result = await tagService.deleteBatchTags(batchId);
+  const result = await tagService.deleteBatch(batchId);
 
   sendResponse(res, {
     statusCode: httpStatus.OK,
     success: true,
-    message: `${result.deleted} tag(s) deleted from batch ${result.batchId}`,
+    message:
+      result.deleted > 0
+        ? `Batch ${result.batchId} and ${result.deleted} tag(s) permanently deleted`
+        : `Batch ${result.batchId} permanently deleted`,
     data: result,
   });
 });
+
+const deleteBatchTags = deleteBatch;
 
 const bulkDeleteTags = catchAsync(async (req, res) => {
   const { tagIds } = req.body;
@@ -402,6 +407,7 @@ export default {
   getMyTags,
   bulkCreateTags,
   bulkDeleteTags,
+  deleteBatch,
   deleteBatchTags,
   getAllBatches,
   getBatchById,

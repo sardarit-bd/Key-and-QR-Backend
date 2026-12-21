@@ -13,6 +13,19 @@ class GiftController {
     });
   });
 
+  createManualGift = catchAsync(async (req, res) => {
+    const result = await giftWorkflowService.createManualGift({
+      ...req.body,
+      actorId: req.user?._id || null,
+    });
+    return sendResponse(res, {
+      statusCode: 201,
+      success: true,
+      message: "Manual gift message created and submitted for review",
+      data: result,
+    });
+  });
+
   bulkApproveGifts = catchAsync(async (req, res) => {
     const { giftIds, adminNote } = req.body;
     const result = await giftWorkflowService.bulkApproveGifts({

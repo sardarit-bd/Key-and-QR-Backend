@@ -260,3 +260,45 @@ test("orderController.addTagToOrder validates tagId and giftId and forwards gift
     orderService.addTagToOrder = origAddTag;
   }
 });
+
+test("createManualGift validates required text, senderName, and recipientName before DB writes", async () => {
+  await assert.rejects(
+    () =>
+      giftWorkflowService.createManualGift({
+        text: "",
+        giftSenderName: "Sarah",
+        recipientName: "Alex",
+      }),
+    /Gift message must be between 1 and 500 characters/
+  );
+
+  await assert.rejects(
+    () =>
+      giftWorkflowService.createManualGift({
+        text: "Happy Birthday!",
+        giftSenderName: "",
+        recipientName: "Alex",
+      }),
+    /Sender name is required/
+  );
+
+  await assert.rejects(
+    () =>
+      giftWorkflowService.createManualGift({
+        text: "Happy Birthday!",
+        giftSenderName: "Sarah",
+        recipientName: "",
+      }),
+    /Recipient name is required/
+  );
+
+  await assert.rejects(
+    () =>
+      giftWorkflowService.createManualGift({
+        text: "x".repeat(501),
+        giftSenderName: "Sarah",
+        recipientName: "Alex",
+      }),
+    /Gift message must be between 1 and 500 characters/
+  );
+});

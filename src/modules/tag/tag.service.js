@@ -562,17 +562,10 @@ const getPublicTagUrl = (tagCode) => {
  * Includes real-time tag counts (available, claimed, total remaining)
  */
 const getAllBatches = async (query = {}) => {
-  const { page = 1, limit = 10, includeArchived = "false" } = query;
+  const { page = 1, limit = 10 } = query;
   const skip = (Number(page) - 1) * Number(limit);
-  const showArchived = includeArchived === "true";
 
-  const pipeline = [];
-
-  if (!showArchived) {
-    pipeline.push({ $match: { isArchived: { $ne: true } } });
-  }
-
-  pipeline.push(
+  const pipeline = [
     {
       $lookup: {
         from: Tag.collection.name,
@@ -628,26 +621,15 @@ const getAllBatches = async (query = {}) => {
         },
       },
     },
-    { $project: { batchTags: 0 } }
-  );
-
-  if (!showArchived) {
-    pipeline.push({
-      $match: {
-        $or: [{ remainingCount: { $gt: 0 } }, { status: "processing" }],
-      },
-    });
-  }
-
-  pipeline.push(
+    { $project: { batchTags: 0 } },
     { $sort: { createdAt: -1 } },
     {
       $facet: {
         data: [{ $skip: skip }, { $limit: Number(limit) }],
         total: [{ $count: "count" }],
       },
-    }
-  );
+    },
+  ];
 
   const [aggResult] = await TagBatch.aggregate(pipeline);
   const rawBatches = aggResult?.data || [];
@@ -730,90 +712,112 @@ const getBatchById = async (batchId) => {
 };
 
 /**
- * DELETE BATCH ELIGIBLE TAGS
- * Safely deletes only eligible tags belonging to a batch while preserving protected/claimed/order tags.
- * Updates batch statistics accurately.
+ * PERMANENTLY DELETE BATCH AND ITS UNUSED TAGS
+ * Verifies no tags in the batch are activated, claimed by a user, or linked to an active order.
+ * If any blocking dependencies exist, aborts with 409 Conflict and reports them.
+ * Otherwise permanently deletes all associated tags (chunked) and removes the TagBatch record.
  */
-const deleteBatchTags = async (batchId) => {
+const deleteBatch = async (batchId) => {
   const batch = await TagBatch.findOne({ batchId });
   if (!batch) {
     throw new AppError(httpStatus.NOT_FOUND, "Batch not found");
   }
 
-  // Find all remaining tags belonging to this specific batch
+  // Find all tags belonging to this specific batch
   const tags = await Tag.find({ batchId: batch.batchId });
-  if (tags.length === 0) {
+
+  if (tags.length > 0) {
+    // Get all active order tag IDs in bulk
+    const assignedTagIdsSet = new Set(
+      (await tagRepository.getAssignedTagIdsFromActiveOrders()).map((id) => id.toString())
+    );
+
+    const eligibleIds = [];
+    const failures = [];
+    let activatedCount = 0;
+    let ownerCount = 0;
+    let orderLinkedCount = 0;
+
+    for (const tag of tags) {
+      const idStr = tag._id.toString();
+
+      if (tag.isActivated) {
+        activatedCount++;
+        failures.push({ tagCode: tag.tagCode, reason: "Tag is already activated" });
+        continue;
+      }
+
+      if (tag.owner) {
+        ownerCount++;
+        failures.push({ tagCode: tag.tagCode, reason: "Tag is assigned to a user" });
+        continue;
+      }
+
+      if (tag.assignedOrderId || assignedTagIdsSet.has(idStr)) {
+        orderLinkedCount++;
+        failures.push({ tagCode: tag.tagCode, reason: "Tag is linked to an active order" });
+        continue;
+      }
+
+      eligibleIds.push(tag._id);
+    }
+
+    if (failures.length > 0) {
+      const reasons = [];
+      if (activatedCount > 0) reasons.push(`${activatedCount} activated`);
+      if (ownerCount > 0) reasons.push(`${ownerCount} claimed by user`);
+      if (orderLinkedCount > 0) reasons.push(`${orderLinkedCount} linked to active order`);
+
+      throw new AppError(
+        httpStatus.CONFLICT,
+        `Cannot permanently delete batch ${batch.batchId}: ${failures.length} tag(s) have active dependencies (${reasons.join(", ")}). Reset or unassign those tags before deleting this batch.`
+      );
+    }
+
+    // Chunked permanent deletion (batches of 500)
+    const CHUNK_SIZE = 500;
+    let deletedCount = 0;
+    for (let i = 0; i < eligibleIds.length; i += CHUNK_SIZE) {
+      const chunk = eligibleIds.slice(i, i + CHUNK_SIZE);
+      const deleteResult = await Tag.deleteMany({ _id: { $in: chunk } });
+      deletedCount += deleteResult.deletedCount || chunk.length;
+    }
+
+    await TagBatch.deleteOne({ _id: batch._id });
+
+    logger.info(
+      `Batch permanently deleted: batchId=${batch.batchId}, deletedTags=${deletedCount}`
+    );
+
     return {
       batchId: batch.batchId,
-      total: 0,
-      deleted: 0,
+      batchDeleted: true,
+      total: tags.length,
+      deleted: deletedCount,
       skipped: 0,
       failures: [],
       remainingCount: 0,
     };
   }
 
-  // Get all active order tag IDs in bulk
-  const assignedTagIdsSet = new Set(
-    (await tagRepository.getAssignedTagIdsFromActiveOrders()).map((id) => id.toString())
-  );
+  // Empty batch: permanently delete TagBatch record
+  await TagBatch.deleteOne({ _id: batch._id });
 
-  const eligibleIds = [];
-  const failures = [];
-
-  for (const tag of tags) {
-    const idStr = tag._id.toString();
-
-    if (tag.isActivated) {
-      failures.push({ tagCode: tag.tagCode, reason: "Tag is already activated" });
-      continue;
-    }
-
-    if (tag.owner) {
-      failures.push({ tagCode: tag.tagCode, reason: "Tag is assigned to a user" });
-      continue;
-    }
-
-    if (tag.assignedOrderId || assignedTagIdsSet.has(idStr)) {
-      failures.push({ tagCode: tag.tagCode, reason: "Tag is linked to an active order" });
-      continue;
-    }
-
-    eligibleIds.push(tag._id);
-  }
-
-  let deletedCount = 0;
-  // Chunked deletion (batches of 500) to protect database performance on large batches
-  const CHUNK_SIZE = 500;
-  for (let i = 0; i < eligibleIds.length; i += CHUNK_SIZE) {
-    const chunk = eligibleIds.slice(i, i + CHUNK_SIZE);
-    const deleteResult = await Tag.deleteMany({ _id: { $in: chunk } });
-    deletedCount += deleteResult.deletedCount || chunk.length;
-  }
-
-  const remainingCount = tags.length - deletedCount;
-
-  // Update TagBatch record with new live createdQuantity
-  batch.createdQuantity = remainingCount;
-  if (remainingCount === 0) {
-    batch.isArchived = true;
-    batch.errorMessage = "All batch tags deleted by administrator";
-  }
-  await batch.save();
-
-  logger.info(
-    `Batch delete: batchId=${batch.batchId}, total=${tags.length}, deleted=${deletedCount}, skipped=${failures.length}, remaining=${remainingCount}`
-  );
+  logger.info(`Empty batch permanently deleted: batchId=${batch.batchId}`);
 
   return {
     batchId: batch.batchId,
-    total: tags.length,
-    deleted: deletedCount,
-    skipped: failures.length,
-    failures,
-    remainingCount,
+    batchDeleted: true,
+    total: 0,
+    deleted: 0,
+    skipped: 0,
+    failures: [],
+    remainingCount: 0,
   };
 };
+
+// Backwards-compatible alias
+const deleteBatchTags = deleteBatch;
 
 const escapeCsvCell = (value) => {
   const str = String(value ?? "");
@@ -1199,6 +1203,7 @@ export default {
   // NEW FUNCTIONS
   bulkCreateTags,
   bulkDeleteTags,
+  deleteBatch,
   deleteBatchTags,
   getAllBatches,
   getBatchById,
