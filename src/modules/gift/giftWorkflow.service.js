@@ -150,6 +150,68 @@ export function computeOrderGiftAndFulfillmentState(order, gifts = []) {
 
 class GiftWorkflowService {
   /**
+   * Creates a standalone manual gift message without creating a fake Order.
+   * Enters the authoritative PendingQuote ("pending") approval workflow.
+   */
+  async createManualGift({
+    text,
+    giftSenderName,
+    senderEmail = null,
+    recipientName,
+    recipientEmail = null,
+    userId = null,
+    category = "gift",
+    adminNote = null,
+    actorId = null,
+  } = {}) {
+    const trimmedText = typeof text === "string" ? text.trim() : "";
+    const trimmedSender = typeof giftSenderName === "string" ? giftSenderName.trim() : "";
+    const trimmedRecipient = typeof recipientName === "string" ? recipientName.trim() : "";
+
+    if (!trimmedText || trimmedText.length > 500) {
+      throw new ApiError(400, "Gift message must be between 1 and 500 characters");
+    }
+    if (!trimmedSender || trimmedSender.length > 100) {
+      throw new ApiError(400, "Sender name is required (max 100 characters)");
+    }
+    if (!trimmedRecipient || trimmedRecipient.length > 100) {
+      throw new ApiError(400, "Recipient name is required (max 100 characters)");
+    }
+
+    const now = new Date();
+    const pendingQuote = await PendingQuote.create({
+      type: "gift",
+      source: "manual",
+      order: null,
+      user: userId || null,
+      createdBy: actorId || null,
+      text: trimmedText,
+      category: (category && String(category).trim()) || "gift",
+      author: trimmedSender,
+      giftSenderName: trimmedSender,
+      senderEmail: senderEmail ? String(senderEmail).trim().toLowerCase() : null,
+      recipientName: trimmedRecipient,
+      recipientEmail: recipientEmail ? String(recipientEmail).trim().toLowerCase() : null,
+      messageGroupHash: computeMessageGroupHash("manual", trimmedText),
+      status: "pending",
+      assignmentStatus: "unassigned",
+      adminNote: adminNote ? String(adminNote).trim() : null,
+      submittedAt: now,
+      auditHistory: [
+        {
+          action: "created",
+          actorId: actorId || null,
+          timestamp: now,
+          newText: trimmedText,
+          note: adminNote ? String(adminNote).trim() : "Manual gift created by admin",
+        },
+      ],
+    });
+
+    return { pendingQuote };
+  }
+
+  /**
    * Recomputes and persists Order.giftSummary, giftMessageStatus,
    * tagAssignmentStatus, and fulfillmentStatus from live DB records.
    */
@@ -204,24 +266,33 @@ class GiftWorkflowService {
         `Cannot approve gift in '${pendingQuote.status}' status. Revise rejected gifts before approving.`
       );
     }
-    if (!pendingQuote.order) {
-      throw new ApiError(400, "Gift quote is missing an associated order");
+    const isManualGift = pendingQuote.source === "manual" && !pendingQuote.order;
+    let order = null;
+
+    if (!isManualGift) {
+      if (!pendingQuote.order) {
+        throw new ApiError(400, "Gift quote is missing an associated order");
+      }
+
+      const orderQuery = Order.findById(pendingQuote.order);
+      if (session) orderQuery.session(session);
+      order = await orderQuery;
+      if (!order) {
+        throw new ApiError(404, "Associated order not found");
+      }
+      if (order.paymentStatus !== "paid") {
+        throw new ApiError(
+          400,
+          "UNPAID_GIFT_ORDER: Gift orders cannot be approved before payment is confirmed"
+        );
+      }
     }
 
-    const orderQuery = Order.findById(pendingQuote.order);
-    if (session) orderQuery.session(session);
-    const order = await orderQuery;
-    if (!order) {
-      throw new ApiError(404, "Associated order not found");
-    }
-    if (order.paymentStatus !== "paid") {
-      throw new ApiError(
-        400,
-        "UNPAID_GIFT_ORDER: Gift orders cannot be approved before payment is confirmed"
-      );
-    }
-
-    const senderName = pendingQuote.giftSenderName || order.giftSenderName || pendingQuote.author || null;
+    const senderName =
+      pendingQuote.giftSenderName ||
+      order?.giftSenderName ||
+      pendingQuote.author ||
+      null;
     const now = new Date();
 
     // Create or update dedicated 1:1 Quote for this gift unit
@@ -240,18 +311,18 @@ class GiftWorkflowService {
             text: pendingQuote.text,
             category: "gift",
             author: senderName,
-            order: order._id,
+            order: order?._id || null,
             pendingQuote: pendingQuote._id,
             tagIndex: pendingQuote.tagIndex ?? null,
             isGift: true,
             isPersonalGift: true,
             giftSenderName: senderName,
-            user: pendingQuote.user || order.user || null,
+            user: pendingQuote.user || order?.user || null,
             giftDedication: {
               text: pendingQuote.text,
               senderName,
               recipientName: pendingQuote.recipientName || null,
-              orderId: order._id,
+              orderId: order?._id || null,
             },
             allowReuse: false,
             isActive: true,
@@ -270,7 +341,7 @@ class GiftWorkflowService {
         text: pendingQuote.text,
         senderName,
         recipientName: pendingQuote.recipientName || null,
-        orderId: order._id,
+        orderId: order?._id || null,
       };
       await quote.save(session ? { session } : {});
     }
@@ -289,17 +360,19 @@ class GiftWorkflowService {
     });
     await pendingQuote.save(session ? { session } : {});
 
-    // Keep legacy Order.quote and Order.giftMessages[] entry in sync
-    if (!order.quote) {
-      order.quote = quote._id;
+    // Keep legacy Order.quote and Order.giftMessages[] entry in sync for order-linked gifts
+    if (order) {
+      if (!order.quote) {
+        order.quote = quote._id;
+      }
+      order.giftMessageReviewedAt = now;
+      if (adminNote) order.giftMessageAdminNote = adminNote;
+      if (Array.isArray(order.giftMessages) && pendingQuote.tagIndex != null) {
+        const entry = order.giftMessages.find((m) => m.tagIndex === pendingQuote.tagIndex);
+        if (entry) entry.quote = quote._id;
+      }
+      await order.save(session ? { session } : {});
     }
-    order.giftMessageReviewedAt = now;
-    if (adminNote) order.giftMessageAdminNote = adminNote;
-    if (Array.isArray(order.giftMessages) && pendingQuote.tagIndex != null) {
-      const entry = order.giftMessages.find((m) => m.tagIndex === pendingQuote.tagIndex);
-      if (entry) entry.quote = quote._id;
-    }
-    await order.save(session ? { session } : {});
 
     // If a tag was already linked (legacy pre-assigned record), keep QuoteAssignment synced
     if (pendingQuote.assignedTag) {
@@ -310,8 +383,15 @@ class GiftWorkflowService {
       );
     }
 
-    const { derived } = await this.recalculateOrderGiftAndFulfillmentState(order._id, session);
-    return { alreadyApproved: false, pendingQuote, quote, orderDerived: derived };
+    const recalc = order
+      ? await this.recalculateOrderGiftAndFulfillmentState(order._id, session)
+      : null;
+    return {
+      alreadyApproved: false,
+      pendingQuote,
+      quote,
+      orderDerived: recalc?.derived || null,
+    };
   }
 
   /**
@@ -339,18 +419,23 @@ class GiftWorkflowService {
     if (pendingQuote.status !== "pending") {
       throw new ApiError(409, `Cannot reject gift in '${pendingQuote.status}' status`);
     }
-    if (!pendingQuote.order) {
-      throw new ApiError(400, "Gift quote is missing an associated order");
-    }
+    const isManualGift = pendingQuote.source === "manual" && !pendingQuote.order;
+    let order = null;
 
-    const orderQuery = Order.findById(pendingQuote.order);
-    if (session) orderQuery.session(session);
-    const order = await orderQuery;
-    if (!order) {
-      throw new ApiError(404, "Associated order not found");
-    }
-    if (order.paymentStatus !== "paid") {
-      throw new ApiError(400, "UNPAID_GIFT_ORDER: Cannot reject unpaid gift order");
+    if (!isManualGift) {
+      if (!pendingQuote.order) {
+        throw new ApiError(400, "Gift quote is missing an associated order");
+      }
+
+      const orderQuery = Order.findById(pendingQuote.order);
+      if (session) orderQuery.session(session);
+      order = await orderQuery;
+      if (!order) {
+        throw new ApiError(404, "Associated order not found");
+      }
+      if (order.paymentStatus !== "paid") {
+        throw new ApiError(400, "UNPAID_GIFT_ORDER: Cannot reject unpaid gift order");
+      }
     }
 
     const now = new Date();
@@ -370,11 +455,15 @@ class GiftWorkflowService {
     });
     await pendingQuote.save(session ? { session } : {});
 
-    order.giftMessageReviewedAt = now;
-    if (reason) order.giftMessageAdminNote = reason;
-    await order.save(session ? { session } : {});
+    if (order) {
+      order.giftMessageReviewedAt = now;
+      if (reason) order.giftMessageAdminNote = reason;
+      await order.save(session ? { session } : {});
+    }
 
-    const { derived } = await this.recalculateOrderGiftAndFulfillmentState(order._id, session);
+    const recalc = order
+      ? await this.recalculateOrderGiftAndFulfillmentState(order._id, session)
+      : null;
 
     // Preserve existing outbox notification for rejected quotes when buyer is registered
     if (pendingQuote.user) {
@@ -385,7 +474,7 @@ class GiftWorkflowService {
           payload: {
             userId: pendingQuote.user.toString(),
             pendingQuoteId: pendingQuote._id.toString(),
-            orderId: order._id.toString(),
+            orderId: order ? order._id.toString() : null,
             adminNote: reason,
           },
         },
@@ -393,7 +482,11 @@ class GiftWorkflowService {
       );
     }
 
-    return { alreadyRejected: false, pendingQuote, orderDerived: derived };
+    return {
+      alreadyRejected: false,
+      pendingQuote,
+      orderDerived: recalc?.derived || null,
+    };
   }
 
   /**
@@ -447,8 +540,10 @@ class GiftWorkflowService {
     });
     await pendingQuote.save();
 
-    const { derived } = await this.recalculateOrderGiftAndFulfillmentState(pendingQuote.order);
-    return { pendingQuote, orderDerived: derived };
+    const recalc = pendingQuote.order
+      ? await this.recalculateOrderGiftAndFulfillmentState(pendingQuote.order)
+      : null;
+    return { pendingQuote, orderDerived: recalc?.derived || null };
   }
 
   /**
@@ -498,8 +593,10 @@ class GiftWorkflowService {
     });
     await pendingQuote.save();
 
-    const { derived } = await this.recalculateOrderGiftAndFulfillmentState(pendingQuote.order);
-    return { pendingQuote, orderDerived: derived };
+    const recalc = pendingQuote.order
+      ? await this.recalculateOrderGiftAndFulfillmentState(pendingQuote.order)
+      : null;
+    return { pendingQuote, orderDerived: recalc?.derived || null };
   }
 
   /**
@@ -528,10 +625,12 @@ class GiftWorkflowService {
         } else {
           succeeded.push({
             giftId,
-            orderId: String(result.pendingQuote.order),
+            orderId: result.pendingQuote.order ? String(result.pendingQuote.order) : null,
             quoteId: result.quote ? String(result.quote._id) : null,
           });
-          affectedOrderIds.add(String(result.pendingQuote.order));
+          if (result.pendingQuote.order) {
+            affectedOrderIds.add(String(result.pendingQuote.order));
+          }
         }
       } catch (err) {
         failed.push({
@@ -597,8 +696,9 @@ class GiftWorkflowService {
           : await Tag.findOne({ tagCode: String(entry.tagCode).trim() }).lean();
 
         let conflictReason = null;
+        const isManualGift = gift?.source === "manual" && !gift?.order;
         if (!gift || gift.type !== "gift") conflictReason = "GIFT_NOT_FOUND";
-        else if (gift.order?.paymentStatus !== "paid") conflictReason = "ORDER_NOT_PAID";
+        else if (!isManualGift && gift.order?.paymentStatus !== "paid") conflictReason = "ORDER_NOT_PAID";
         else if (gift.status !== "approved") conflictReason = `GIFT_STATUS_${String(gift.status).toUpperCase()}`;
         else if (gift.assignedTag) conflictReason = "GIFT_ALREADY_ASSIGNED";
         else if (!tag) conflictReason = "TAG_NOT_FOUND";
@@ -644,12 +744,16 @@ class GiftWorkflowService {
             throw new ApiError(409, "GIFT_ALREADY_ASSIGNED: Gift already has an assigned tag");
           }
 
-          const order = await Order.findById(gift.order).session(session);
-          if (!order) {
-            throw new ApiError(404, "Associated order not found");
-          }
-          if (order.paymentStatus !== "paid") {
-            throw new ApiError(400, "UNPAID_GIFT_ORDER: Order payment is not confirmed");
+          const isManualGift = gift.source === "manual" && !gift.order;
+          let order = null;
+          if (!isManualGift) {
+            order = await Order.findById(gift.order).session(session);
+            if (!order) {
+              throw new ApiError(404, "Associated order not found");
+            }
+            if (order.paymentStatus !== "paid") {
+              throw new ApiError(400, "UNPAID_GIFT_ORDER: Order payment is not confirmed");
+            }
           }
 
           // Resolve target tag and atomically claim it for this gift
@@ -668,7 +772,7 @@ class GiftWorkflowService {
             },
             {
               $set: {
-                assignedOrderId: order._id,
+                assignedOrderId: order ? order._id : null,
                 assignedGiftId: gift._id,
                 personalMessage: gift.text,
                 giftOpenedAt: null,
@@ -731,50 +835,54 @@ class GiftWorkflowService {
             );
           }
 
-          // Sync Order.assignedTags and Order.items[orderItemIndex].assignedTags
-          if (!order.assignedTag) {
-            order.assignedTag = claimedTag._id;
-          }
-          const alreadyOnOrder = (order.assignedTags || []).some(
-            (t) => String(t.tag || t) === String(claimedTag._id)
-          );
-          if (!alreadyOnOrder) {
-            order.assignedTags.push({
-              tag: claimedTag._id,
-              assignedAt: now,
-              assignedBy: "admin",
-            });
-          }
-          if (
-            gift.orderItemIndex != null &&
-            Array.isArray(order.items) &&
-            order.items[gift.orderItemIndex]
-          ) {
-            const itemTags = order.items[gift.orderItemIndex].assignedTags || [];
-            if (!itemTags.some((t) => String(t) === String(claimedTag._id))) {
-              itemTags.push(claimedTag._id);
-              order.items[gift.orderItemIndex].assignedTags = itemTags;
+          // Sync Order.assignedTags and Order.items[orderItemIndex].assignedTags (order-linked gifts only)
+          if (order) {
+            if (!order.assignedTag) {
+              order.assignedTag = claimedTag._id;
             }
-          }
-          if (Array.isArray(order.giftMessages) && gift.tagIndex != null) {
-            const msgEntry = order.giftMessages.find((m) => m.tagIndex === gift.tagIndex);
-            if (msgEntry) msgEntry.assignedTag = claimedTag._id;
-          }
-          await order.save({ session });
+            const alreadyOnOrder = (order.assignedTags || []).some(
+              (t) => String(t.tag || t) === String(claimedTag._id)
+            );
+            if (!alreadyOnOrder) {
+              order.assignedTags.push({
+                tag: claimedTag._id,
+                assignedAt: now,
+                assignedBy: "admin",
+              });
+            }
+            if (
+              gift.orderItemIndex != null &&
+              Array.isArray(order.items) &&
+              order.items[gift.orderItemIndex]
+            ) {
+              const itemTags = order.items[gift.orderItemIndex].assignedTags || [];
+              if (!itemTags.some((t) => String(t) === String(claimedTag._id))) {
+                itemTags.push(claimedTag._id);
+                order.items[gift.orderItemIndex].assignedTags = itemTags;
+              }
+            }
+            if (Array.isArray(order.giftMessages) && gift.tagIndex != null) {
+              const msgEntry = order.giftMessages.find((m) => m.tagIndex === gift.tagIndex);
+              if (msgEntry) msgEntry.assignedTag = claimedTag._id;
+            }
+            await order.save({ session });
 
-          await this.recalculateOrderGiftAndFulfillmentState(order._id, session);
+            await this.recalculateOrderGiftAndFulfillmentState(order._id, session);
+          }
 
           resultItem = {
             giftId: String(gift._id),
             tagId: String(claimedTag._id),
             tagCode: claimedTag.tagCode,
-            orderId: String(order._id),
+            orderId: order ? String(order._id) : null,
           };
         });
 
         if (resultItem) {
           succeeded.push(resultItem);
-          affectedOrderIds.add(resultItem.orderId);
+          if (resultItem.orderId) {
+            affectedOrderIds.add(resultItem.orderId);
+          }
         }
       } catch (err) {
         failed.push({
@@ -824,34 +932,49 @@ class GiftWorkflowService {
           "orderNumber orderSource paymentStatus fulfillmentStatus tagAssignmentStatus giftMessageStatus giftSummary giftSenderName shippingAddress createdAt",
       })
       .populate("assignedTag", "tagCode isActive owner giftClaimedAt")
+      .populate("user", "name email")
+      .populate("createdBy", "name email")
       .sort({ createdAt: -1 })
       .lean();
 
     const searchLower = String(search || "").trim().toLowerCase();
     const filtered = gifts.filter((g) => {
-      if (!g.order) return false;
-      if (orderSource && orderSource !== "all" && g.order.orderSource !== orderSource) {
-        return false;
+      const isManual = g.source === "manual" && !g.order;
+      if (!isManual && !g.order) return false;
+      if (!isManual && g.order?.paymentStatus !== "paid") return false;
+
+      if (orderSource && orderSource !== "all") {
+        if (orderSource === "manual") {
+          if (!isManual && g.order?.orderSource !== "manual") return false;
+        } else if (isManual || g.order?.orderSource !== orderSource) {
+          return false;
+        }
       }
       if (!searchLower) return true;
       return (
         String(g.text || "").toLowerCase().includes(searchLower) ||
+        String(g.giftSenderName || g.author || "").toLowerCase().includes(searchLower) ||
+        String(g.senderEmail || "").toLowerCase().includes(searchLower) ||
         String(g.recipientName || "").toLowerCase().includes(searchLower) ||
-        String(g.order.orderNumber || "").toLowerCase().includes(searchLower) ||
+        String(g.recipientEmail || "").toLowerCase().includes(searchLower) ||
+        String(g.order?.orderNumber || "").toLowerCase().includes(searchLower) ||
+        String(g.order?.shippingAddress?.fullName || "").toLowerCase().includes(searchLower) ||
         String(g.assignedTag?.tagCode || "").toLowerCase().includes(searchLower)
       );
     });
 
     const groupsMap = new Map();
     for (const g of filtered) {
-      const oId = String(g.order._id);
-      if (!groupsMap.has(oId)) {
-        groupsMap.set(oId, {
-          order: g.order,
+      const isManual = g.source === "manual" && !g.order;
+      const groupKey = isManual ? `manual:${String(g._id)}` : String(g.order._id);
+      if (!groupsMap.has(groupKey)) {
+        groupsMap.set(groupKey, {
+          isManual,
+          order: isManual ? null : g.order,
           gifts: [],
         });
       }
-      groupsMap.get(oId).gifts.push(g);
+      groupsMap.get(groupKey).gifts.push(g);
     }
 
     const allGroups = Array.from(groupsMap.values());

@@ -28,12 +28,24 @@ const pendingQuoteSchema = new mongoose.Schema(
       maxlength: 100,
       default: "other",
     },
-    // Discriminator: "community" for user submissions, "gift" for gift messages attached to orders
+    // Discriminator: "community" for user submissions, "gift" for gift messages (order-linked or manual)
     type: {
       type: String,
       enum: ["community", "gift"],
       default: "community",
       index: true,
+    },
+    // Origin of gift record: "order" for checkout/external orders, "manual" for admin-created gifts without an order
+    source: {
+      type: String,
+      enum: ["order", "manual"],
+      default: "order",
+      index: true,
+    },
+    createdBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
     },
     // Optional author attribution ("Who said it?")
     author: {
@@ -58,10 +70,22 @@ const pendingQuoteSchema = new mongoose.Schema(
       maxlength: 100,
       default: null,
     },
+    recipientEmail: {
+      type: String,
+      trim: true,
+      maxlength: 200,
+      default: null,
+    },
     giftSenderName: {
       type: String,
       trim: true,
       maxlength: 100,
+      default: null,
+    },
+    senderEmail: {
+      type: String,
+      trim: true,
+      maxlength: 200,
       default: null,
     },
     // Deterministic hash of (orderId, text) for UI grouping of identical "same" messages
