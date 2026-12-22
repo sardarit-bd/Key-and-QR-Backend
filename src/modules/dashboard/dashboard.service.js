@@ -424,6 +424,13 @@ class DashboardService {
                 remainingToday: dailyUsage.remainingToday,
                 isLimitReached: dailyUsage.isLimitReached,
                 nextAvailableAt: dailyUsage.nextAvailableAt || null,
+                hasPhysicalTag: Boolean(dailyUsage.hasPhysicalTag),
+                defaultCategory: dailyUsage.defaultCategory || null,
+                isDigitalOnly: Boolean(dailyUsage.isDigitalOnly),
+                digitalTrialLimit: dailyUsage.digitalTrialLimit ?? 3,
+                digitalTrialUsed: dailyUsage.digitalTrialUsed ?? 0,
+                digitalTrialRemaining: dailyUsage.digitalTrialRemaining ?? null,
+                isTrialExhausted: Boolean(dailyUsage.isTrialExhausted),
             },
             categories: this.buildAvailableCategories(
                 categoryList,

@@ -230,6 +230,28 @@ const readAgain = async (receivedQuoteId, userId) => {
   };
 };
 
+// Pure rolling 24-hour cooldown evaluator (UTC epoch ms, timezone-independent).
+// Returns { isInCooldown, nextAvailableAt, timeUntilResetMs }.
+const evaluateRolling24hCooldown = (lastReceivedAt, nowMs = Date.now()) => {
+  if (!lastReceivedAt) {
+    return { isInCooldown: false, nextAvailableAt: null, timeUntilResetMs: 0 };
+  }
+  const lastMs = new Date(lastReceivedAt).getTime();
+  if (!Number.isFinite(lastMs)) {
+    return { isInCooldown: false, nextAvailableAt: null, timeUntilResetMs: 0 };
+  }
+  const elapsedMs = nowMs - lastMs;
+  if (elapsedMs < ROLLING_24H_MS) {
+    const nextMs = lastMs + ROLLING_24H_MS;
+    return {
+      isInCooldown: true,
+      nextAvailableAt: new Date(nextMs).toISOString(),
+      timeUntilResetMs: Math.max(0, nextMs - nowMs),
+    };
+  }
+  return { isInCooldown: false, nextAvailableAt: null, timeUntilResetMs: 0 };
+};
+
 // Shared daily-usage & digital-trial resolution used by BOTH the receive engine
 // and the dashboard home API, so limits stay consistent in one place.
 const getDailyUsage = async (userId, tz = null) => {
@@ -241,7 +263,9 @@ const getDailyUsage = async (userId, tz = null) => {
   const [ownedTag, userDoc, latestReceived] = await Promise.all([
     Tag.findOne({ owner: userId }).select("_id defaultCategory").lean(),
     User.findById(userId).select("digitalTrialRevealsUsed").lean(),
-    receivedQuoteRepository.getLatestReceivedQuote(userId),
+    receivedQuoteRepository.getLatestNonGiftReceivedQuote
+      ? receivedQuoteRepository.getLatestNonGiftReceivedQuote(userId)
+      : receivedQuoteRepository.getLatestReceivedQuote(userId),
   ]);
 
   const hasPhysicalTag = Boolean(ownedTag);
@@ -262,12 +286,11 @@ const getDailyUsage = async (userId, tz = null) => {
     }
   } else {
     // Rolling 24-hour window for Free users (both physical tag & digital trial)
-    const lastReceivedAt = latestReceived?.receivedAt
-      ? new Date(latestReceived.receivedAt)
-      : null;
-    if (lastReceivedAt && Date.now() - lastReceivedAt.getTime() < ROLLING_24H_MS) {
+    const lastReceivedTimestamp = latestReceived?.receivedAt || latestReceived?.createdAt || null;
+    const cooldown = evaluateRolling24hCooldown(lastReceivedTimestamp);
+    if (cooldown.isInCooldown) {
       usedToday = 1;
-      nextAvailableAt = new Date(lastReceivedAt.getTime() + ROLLING_24H_MS).toISOString();
+      nextAvailableAt = cooldown.nextAvailableAt;
     }
   }
 
@@ -729,6 +752,7 @@ export default {
   getTodayHistory,
   getStatistics,
   getDailyUsage,
+  evaluateRolling24hCooldown,
   readAgain,
   receiveDashboardQuote,
 };

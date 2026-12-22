@@ -32,6 +32,19 @@ const getLatestReceivedQuote = async (userId) => {
     .populate("category", "name slug icon color");
 };
 
+const getLatestNonGiftReceivedQuote = async (userId) => {
+  const recent = await ReceivedQuote.find({
+    user: userId,
+    source: { $ne: "personal" },
+  })
+    .sort({ receivedAt: -1 })
+    .limit(5)
+    .populate("quote", QUOTE_POPULATE_FIELDS)
+    .populate("category", "name slug icon color");
+
+  return recent.find((rq) => !rq?.quote?.isPersonalGift) || null;
+};
+
 const getUserHistory = async ({
   userId,
   page = 1,
@@ -239,6 +252,7 @@ export default {
   getReceivedQuoteById,
   getReceivedQuoteByQuoteId,
   getLatestReceivedQuote,
+  getLatestNonGiftReceivedQuote,
   getUserHistory,
   getUserHistoryDates,
   getTodayReceivedQuotes,
