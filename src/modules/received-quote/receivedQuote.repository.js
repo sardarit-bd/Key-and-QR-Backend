@@ -88,8 +88,13 @@ const getUserHistoryDates = async (userId) => {
     .lean();
 };
 
+const NON_GIFT_REVEAL_FILTER = {
+  source: { $ne: "personal" },
+  categorySlug: { $ne: "gift" },
+};
+
 const getTodayReceivedQuotes = async (userId, dayKey) => {
-  return ReceivedQuote.find({ user: userId, dayKey })
+  return ReceivedQuote.find({ user: userId, dayKey, ...NON_GIFT_REVEAL_FILTER })
     .sort({ receivedAt: -1 })
     .populate("quote", QUOTE_POPULATE_FIELDS)
     .populate("category", "name slug icon color");
@@ -99,6 +104,7 @@ const getQuotesWithin24Hours = async (userId = null, tagId = null) => {
   const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
   const filter = {
     receivedAt: { $gte: twentyFourHoursAgo },
+    ...NON_GIFT_REVEAL_FILTER,
   };
 
   const orConditions = [];
@@ -122,7 +128,7 @@ const getQuotesWithin24Hours = async (userId = null, tagId = null) => {
 };
 
 const existsForToday = async (userId, dayKey) => {
-  return ReceivedQuote.exists({ user: userId, dayKey });
+  return ReceivedQuote.exists({ user: userId, dayKey, ...NON_GIFT_REVEAL_FILTER });
 };
 
 const hasReceivedQuoteOnPriorDay = async (userId, quoteId, todayKey) => {
@@ -142,7 +148,7 @@ const hasReceivedQuoteToday = async (userId, quoteId, todayKey) => {
 };
 
 const countToday = async (userId, dayKey) => {
-  return ReceivedQuote.countDocuments({ user: userId, dayKey });
+  return ReceivedQuote.countDocuments({ user: userId, dayKey, ...NON_GIFT_REVEAL_FILTER });
 };
 
 const getByCategory = async (userId, category, { page = 1, limit = 10 } = {}) => {

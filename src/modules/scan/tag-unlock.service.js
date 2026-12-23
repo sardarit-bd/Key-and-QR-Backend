@@ -810,6 +810,30 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
     // Persist first-scan category on Tag when selected on first reveal
     const normalizedRequestedCategory =
         typeof category === "string" && category.trim() ? category.trim().toLowerCase() : null;
+
+    // Validate explicitly requested category against centralized active Category collection
+    if (normalizedRequestedCategory && normalizedRequestedCategory !== "surprise-me") {
+        const activeCategoryDoc = await Category.findOne({
+            slug: normalizedRequestedCategory,
+            isActive: true,
+        })
+            .select("_id slug")
+            .lean();
+        if (!activeCategoryDoc) {
+            if (reservedFreeRevealAt) {
+                await Tag.updateOne(
+                    { _id: tag._id, lastRevealedAt: reservedFreeRevealAt },
+                    { $set: { lastRevealedAt: previousLastRevealedAt } }
+                ).catch(() => {});
+            }
+            throw new AppError(
+                httpStatus.BAD_REQUEST,
+                "Selected category is not available. Please choose an active category.",
+                "INVALID_CATEGORY"
+            );
+        }
+    }
+
     const isFirstReveal = !tag.firstRevealCompleted;
     const previousDefaultCategory = tag.defaultCategory || null;
     let effectiveDefaultCategory = previousDefaultCategory;
