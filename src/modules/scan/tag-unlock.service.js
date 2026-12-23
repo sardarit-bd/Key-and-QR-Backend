@@ -839,9 +839,23 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
         }
     } catch (err) {}
 
-    // Never let a personal gift dedication assignment replace the user's normal quote reveal
+    // Never let a personal gift dedication assignment (or a quote from another category
+    // when the user explicitly chose a category) replace the user's normal quote reveal
     let bypassedAssignedQuoteId = null;
-    if (assignedQuote && (assignedQuote.isGift || assignedQuote.isPersonalGift)) {
+    const isAssignedQuoteGift = Boolean(
+        assignedQuote &&
+        (assignedQuote.isGift ||
+            assignedQuote.isPersonalGift ||
+            String(assignedQuote.category || "").toLowerCase() === "gift" ||
+            (giftQuote?._id && assignedQuote._id?.toString() === giftQuote._id.toString()))
+    );
+    const isAssignedQuoteWrongCategory = Boolean(
+        assignedQuote &&
+        normalizedRequestedCategory &&
+        normalizedRequestedCategory !== "surprise-me" &&
+        String(assignedQuote.category || "").toLowerCase() !== normalizedRequestedCategory
+    );
+    if (isAssignedQuoteGift || isAssignedQuoteWrongCategory) {
         bypassedAssignedQuoteId = assignedQuote._id;
         assignedQuote = null;
         assignmentSourceType = null;
@@ -939,6 +953,9 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
         if (bypassedAssignedQuoteId) {
             pushExcludeId(bypassedAssignedQuoteId);
         }
+        if (giftQuote?._id) {
+            pushExcludeId(giftQuote._id);
+        }
 
         for (const rid of recentSixMonthQuoteIds) {
             pushExcludeId(rid);
@@ -968,7 +985,7 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
         }
 
         if (randomQuotes.length === 0) {
-            const matchFilter = { isActive: true, isPersonalGift: { $ne: true } };
+            const matchFilter = { isActive: true, isPersonalGift: { $ne: true }, isGift: { $ne: true }, category: { $ne: "gift" } };
             if (targetCategoryFilter) {
                 matchFilter.category = Array.isArray(targetCategoryFilter)
                     ? { $in: targetCategoryFilter.map((c) => new RegExp(`^${c}$`, "i")) }
