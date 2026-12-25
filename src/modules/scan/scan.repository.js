@@ -56,10 +56,13 @@ const getRecentlyRevealedQuoteIds = async (tagId, userId, sinceDate) => {
   return ScanHistory.find(filter).distinct("quote");
 };
 
+const LAST_SCAN_QUOTE_POPULATE_FIELDS =
+  "text category author description image theme allowReuse editorData renderedImages isActive order isGift isPersonalGift giftSenderName recipientUser giftDedication user";
+
 const getLastScan = async (tagId) => {
   return ScanHistory.findOne({ tag: tagId })
     .sort({ createdAt: -1 })
-    .populate("quote", "text category");
+    .populate("quote", LAST_SCAN_QUOTE_POPULATE_FIELDS);
 };
 
 const getTodayScan = async (tagId, dateKey) => {
