@@ -5,6 +5,7 @@ import subscriptionController from "./subscription.controller.js";
 import {
   createCheckoutValidation,
   cancelSubscriptionValidation,
+  verifyCheckoutSessionValidation,
 } from "./subscription.validation.js";
 import roleMiddleware from "../../middlewares/role.middleware.js";
 import roles from "../../constants/roles.js";
@@ -22,6 +23,13 @@ router.post(
   auth(),
   validateRequest(createCheckoutValidation),
   subscriptionController.createCheckoutSession
+);
+
+router.post(
+  "/verify-session",
+  auth(),
+  validateRequest(verifyCheckoutSessionValidation),
+  subscriptionController.verifyCheckoutSession
 );
 
 router.post(

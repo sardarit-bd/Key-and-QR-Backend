@@ -270,52 +270,46 @@ class DashboardService {
             };
         }
 
-        // ---- Persistent Gift Dedication for Recipient ----
-        // Recipient keeps access to their personal gift dedication even after rotating daily quotes
+        // ---- Persistent Gift Dedication for Recipient ONLY ----
+        // Recipient keeps access to their personal gift dedication even after rotating daily quotes.
+        // Gift Senders (order.user / quote.user) MUST NOT see their own sent gift dedication here.
         let persistentGiftDedication = (latestInspiration.giftDedication && latestInspiration.giftDedication.text?.trim()) ? latestInspiration.giftDedication : null;
         try {
             if (!persistentGiftDedication) {
-                // 1. Check for gift quotes directly linked to the user as recipient or creator
+                // 1. Check for gift quotes explicitly linked to this user as RECIPIENT
                 let giftQuoteDoc = await Quote.findOne({
-                    $or: [
-                        { recipientUser: userId },
-                        { user: userId, isPersonalGift: true },
-                        { user: userId, isGift: true },
-                    ],
+                    recipientUser: userId,
                     isGift: true,
                     isActive: true,
                 }).sort({ createdAt: -1 });
 
-                // 2. Check orders placed by or gifted to the user
-                let userOrderIds = [];
-                const userOrders = await Order.find({
-                    $or: [
-                        { user: userId },
-                        { giftClaimedBy: userId },
-                    ],
+                // 2. Check gift orders CLAIMED by this user as recipient (never orders merely purchased by sender)
+                let claimedOrderIds = [];
+                const claimedGiftOrders = await Order.find({
+                    giftClaimedBy: userId,
                     purchaseType: "gift",
                 }).select("_id quote giftMessage giftSenderName shippingAddress");
 
-                if (userOrders.length > 0) {
-                    userOrderIds = userOrders.map(o => o._id);
+                if (claimedGiftOrders.length > 0) {
+                    claimedOrderIds = claimedGiftOrders.map(o => o._id);
                 }
 
-                // 3. Check tags owned by the user (and tags assigned to user orders)
+                // 3. Check physical tags owned/claimed by this user as recipient
                 const userTags = await Tag.find({
                     owner: userId,
                     isActive: true,
+                    giftClaimedAt: { $ne: null },
                 }).select("_id tagCode assignedOrderId personalMessage");
 
                 const tagOrderIds = userTags.map(t => t.assignedOrderId).filter(Boolean);
-                const allRelevantOrderIds = [...new Set([...userOrderIds.map(id => id.toString()), ...tagOrderIds.map(id => id.toString())])];
+                const allRecipientOrderIds = [...new Set([...claimedOrderIds.map(id => id.toString()), ...tagOrderIds.map(id => id.toString())])];
 
-                // If no gift quote yet, look up by order IDs or tag IDs or personal message
-                if (!giftQuoteDoc && (allRelevantOrderIds.length > 0 || userTags.length > 0)) {
+                // If no gift quote yet, look up by recipient order IDs or claimed gift tag IDs
+                if (!giftQuoteDoc && (allRecipientOrderIds.length > 0 || userTags.length > 0)) {
                     giftQuoteDoc = await Quote.findOne({
                         $or: [
-                            ...(allRelevantOrderIds.length > 0 ? [{ order: { $in: allRelevantOrderIds }, isGift: true }] : []),
+                            ...(allRecipientOrderIds.length > 0 ? [{ order: { $in: allRecipientOrderIds }, isGift: true }] : []),
                             ...(userTags.length > 0 ? [{ tag: { $in: userTags.map(t => t._id) }, isGift: true }] : []),
-                            ...(userTags.filter(t => t.personalMessage?.trim()).map(t => ({ text: t.personalMessage.trim(), isGift: true }))),
                         ],
                         isActive: true,
                     }).sort({ createdAt: -1 });
@@ -343,9 +337,9 @@ class DashboardService {
                     }
                 }
 
-                // If still no quote document found, fallback to order giftMessage or tag personalMessage
+                // Fallback to claimed gift order message or claimed gift tag personalMessage
                 if (!persistentGiftDedication) {
-                    const orderWithMsg = userOrders.find(o => o.giftMessage?.trim());
+                    const orderWithMsg = claimedGiftOrders.find(o => o.giftMessage?.trim());
                     if (orderWithMsg) {
                         persistentGiftDedication = {
                             text: orderWithMsg.giftMessage.trim(),
@@ -361,7 +355,7 @@ class DashboardService {
                     if (tagWithMsg) {
                         let senderName = "A loved one";
                         if (tagWithMsg.assignedOrderId) {
-                            const linkedOrder = userOrders.find(o => o._id.toString() === tagWithMsg.assignedOrderId.toString());
+                            const linkedOrder = claimedGiftOrders.find(o => o._id.toString() === tagWithMsg.assignedOrderId.toString());
                             if (linkedOrder?.giftSenderName) senderName = linkedOrder.giftSenderName;
                         }
                         persistentGiftDedication = {
@@ -424,6 +418,13 @@ class DashboardService {
                 remainingToday: dailyUsage.remainingToday,
                 isLimitReached: dailyUsage.isLimitReached,
                 nextAvailableAt: dailyUsage.nextAvailableAt || null,
+                hasPhysicalTag: Boolean(dailyUsage.hasPhysicalTag),
+                defaultCategory: dailyUsage.defaultCategory || null,
+                isDigitalOnly: Boolean(dailyUsage.isDigitalOnly),
+                digitalTrialLimit: dailyUsage.digitalTrialLimit ?? 3,
+                digitalTrialUsed: dailyUsage.digitalTrialUsed ?? 0,
+                digitalTrialRemaining: dailyUsage.digitalTrialRemaining ?? null,
+                isTrialExhausted: Boolean(dailyUsage.isTrialExhausted),
             },
             categories: this.buildAvailableCategories(
                 categoryList,

@@ -74,7 +74,7 @@ const getActiveSelectableCategories = async () => {
     try {
         const cats = await Category.find({ isActive: true })
             .sort({ sortOrder: 1, name: 1 })
-            .select("_id name slug icon color isPremium")
+            .select("_id name slug icon iconType iconUrl color isPremium")
             .lean();
         return cats || [];
     } catch {
@@ -810,13 +810,40 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
     // Persist first-scan category on Tag when selected on first reveal
     const normalizedRequestedCategory =
         typeof category === "string" && category.trim() ? category.trim().toLowerCase() : null;
+
+    // Validate explicitly requested category against centralized active Category collection
+    if (normalizedRequestedCategory && normalizedRequestedCategory !== "surprise-me") {
+        const activeCategoryDoc = await Category.findOne({
+            slug: normalizedRequestedCategory,
+            isActive: true,
+        })
+            .select("_id slug")
+            .lean();
+        if (!activeCategoryDoc) {
+            if (reservedFreeRevealAt) {
+                await Tag.updateOne(
+                    { _id: tag._id, lastRevealedAt: reservedFreeRevealAt },
+                    { $set: { lastRevealedAt: previousLastRevealedAt } }
+                ).catch(() => {});
+            }
+            throw new AppError(
+                httpStatus.BAD_REQUEST,
+                "Selected category is not available. Please choose an active category.",
+                "INVALID_CATEGORY"
+            );
+        }
+    }
+
     const isFirstReveal = !tag.firstRevealCompleted;
-    let effectiveDefaultCategory = tag.defaultCategory || null;
+    const previousDefaultCategory = tag.defaultCategory || null;
+    let effectiveDefaultCategory = previousDefaultCategory;
+    let didSetDefaultCategory = false;
 
     if (!effectiveDefaultCategory && normalizedRequestedCategory && normalizedRequestedCategory !== "surprise-me") {
         effectiveDefaultCategory = normalizedRequestedCategory;
         await tagRepository.updateTag(tag._id, { defaultCategory: effectiveDefaultCategory });
         tag.defaultCategory = effectiveDefaultCategory;
+        didSetDefaultCategory = true;
     }
 
     // Quote Selection: Priority 1 & 2: Active Quote Assignment (Tag > User)
@@ -836,9 +863,23 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
         }
     } catch (err) {}
 
-    // Never let a personal gift dedication assignment replace the user's normal quote reveal
+    // Never let a personal gift dedication assignment (or a quote from another category
+    // when the user explicitly chose a category) replace the user's normal quote reveal
     let bypassedAssignedQuoteId = null;
-    if (assignedQuote && (assignedQuote.isGift || assignedQuote.isPersonalGift)) {
+    const isAssignedQuoteGift = Boolean(
+        assignedQuote &&
+        (assignedQuote.isGift ||
+            assignedQuote.isPersonalGift ||
+            String(assignedQuote.category || "").toLowerCase() === "gift" ||
+            (giftQuote?._id && assignedQuote._id?.toString() === giftQuote._id.toString()))
+    );
+    const isAssignedQuoteWrongCategory = Boolean(
+        assignedQuote &&
+        normalizedRequestedCategory &&
+        normalizedRequestedCategory !== "surprise-me" &&
+        String(assignedQuote.category || "").toLowerCase() !== normalizedRequestedCategory
+    );
+    if (isAssignedQuoteGift || isAssignedQuoteWrongCategory) {
         bypassedAssignedQuoteId = assignedQuote._id;
         assignedQuote = null;
         assignmentSourceType = null;
@@ -936,6 +977,9 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
         if (bypassedAssignedQuoteId) {
             pushExcludeId(bypassedAssignedQuoteId);
         }
+        if (giftQuote?._id) {
+            pushExcludeId(giftQuote._id);
+        }
 
         for (const rid of recentSixMonthQuoteIds) {
             pushExcludeId(rid);
@@ -965,7 +1009,7 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
         }
 
         if (randomQuotes.length === 0) {
-            const matchFilter = { isActive: true, isPersonalGift: { $ne: true } };
+            const matchFilter = { isActive: true, isPersonalGift: { $ne: true }, isGift: { $ne: true }, category: { $ne: "gift" } };
             if (targetCategoryFilter) {
                 matchFilter.category = Array.isArray(targetCategoryFilter)
                     ? { $in: targetCategoryFilter.map((c) => new RegExp(`^${c}$`, "i")) }
@@ -1014,7 +1058,27 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
             ]);
         }
 
-        // Final fallback if chosen category has zero quotes at all
+        // When the user explicitly selected a category and it has zero active quotes,
+        // do NOT silently substitute a quote from another category; rollback and return a clear error.
+        if ((!randomQuotes || randomQuotes.length === 0) && normalizedRequestedCategory && normalizedRequestedCategory !== "surprise-me") {
+            if (reservedFreeRevealAt) {
+                await Tag.updateOne(
+                    { _id: tag._id, lastRevealedAt: reservedFreeRevealAt },
+                    { $set: { lastRevealedAt: previousLastRevealedAt } }
+                ).catch(() => {});
+            }
+            if (didSetDefaultCategory) {
+                await tagRepository.updateTag(tag._id, { defaultCategory: previousDefaultCategory }).catch(() => {});
+                tag.defaultCategory = previousDefaultCategory;
+            }
+            throw new AppError(
+                httpStatus.NOT_FOUND,
+                "No quotes available in this category right now. Please choose another category.",
+                "CATEGORY_NO_QUOTES_AVAILABLE"
+            );
+        }
+
+        // Final fallback only when no specific category was requested
         if (!randomQuotes || randomQuotes.length === 0) {
             randomQuotes = await Quote.aggregate([
                 { $match: { isActive: true, isPersonalGift: { $ne: true } } },

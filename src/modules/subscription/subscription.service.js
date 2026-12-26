@@ -131,8 +131,8 @@ const createCheckoutSession = async (userId, tagCode = null, preferredCategory =
   }
 
   const successUrl = tagCode
-    ? `${env.clientUrl}/subscription/success?tagCode=${tag.tagCode}`
-    : `${env.clientUrl}/subscription/success`;
+    ? `${env.clientUrl}/subscription/success?session_id={CHECKOUT_SESSION_ID}&tagCode=${tag.tagCode}`
+    : `${env.clientUrl}/subscription/success?session_id={CHECKOUT_SESSION_ID}`;
   const cancelUrl = tagCode
     ? `${env.clientUrl}/subscription/cancel?tagCode=${tag.tagCode}`
     : `${env.clientUrl}/subscription/cancel`;
@@ -869,11 +869,104 @@ const syncAllSubscriptionsWithStripe = async () => {
   return { synced, failed, total: subscriptions.length };
 };
 
+const verifyCheckoutSession = async (userId, sessionId) => {
+  if (!userId) {
+    throw new AppError(httpStatus.UNAUTHORIZED, "Authentication required");
+  }
+
+  const trimmedId = typeof sessionId === "string" ? sessionId.trim() : "";
+  if (!trimmedId || !trimmedId.startsWith("cs_")) {
+    throw new AppError(httpStatus.BAD_REQUEST, "Valid Stripe checkout session ID is required");
+  }
+
+  let session;
+  try {
+    session = await stripe.checkout.sessions.retrieve(trimmedId, {
+      expand: ["subscription", "customer"],
+    });
+  } catch (err) {
+    logger.warn(`[Subscription] Failed to retrieve checkout session ${trimmedId}: ${err.message}`);
+    throw new AppError(httpStatus.BAD_REQUEST, "Unable to verify Stripe checkout session");
+  }
+
+  if (!session || session.mode !== "subscription") {
+    throw new AppError(httpStatus.BAD_REQUEST, "Checkout session is not a subscription session");
+  }
+
+  const user = await authRepository.findUserById(userId);
+  if (!user) {
+    throw new AppError(httpStatus.NOT_FOUND, "User not found");
+  }
+
+  const sessionUserId = session.metadata?.userId ? String(session.metadata.userId) : null;
+  const sessionCustomerId =
+    typeof session.customer === "object" ? session.customer?.id : session.customer || null;
+
+  // Enforce ownership: never trust client-supplied userId; match authenticated user
+  if (sessionUserId && sessionUserId !== String(userId)) {
+    throw new AppError(httpStatus.FORBIDDEN, "Checkout session does not belong to this user");
+  }
+
+  if (sessionCustomerId && user.stripeCustomerId && sessionCustomerId !== user.stripeCustomerId) {
+    throw new AppError(httpStatus.FORBIDDEN, "Checkout session customer mismatch");
+  }
+
+  if (!sessionUserId && (!sessionCustomerId || !user.stripeCustomerId || sessionCustomerId !== user.stripeCustomerId)) {
+    throw new AppError(httpStatus.FORBIDDEN, "Unable to verify checkout session ownership");
+  }
+
+  // Verify payment confirmation directly from Stripe
+  const paymentStatus = session.payment_status || "unpaid";
+  if (paymentStatus !== "paid" && paymentStatus !== "no_payment_required") {
+    return {
+      activated: false,
+      status: "pending",
+      paymentStatus,
+      subscription: null,
+    };
+  }
+
+  // Verify Stripe subscription object & customer consistency
+  let stripeSub = session.subscription;
+  if (typeof stripeSub === "string") {
+    stripeSub = await stripe.subscriptions.retrieve(stripeSub);
+  }
+
+  const subCustomerId =
+    typeof stripeSub?.customer === "object" ? stripeSub.customer?.id : stripeSub?.customer || null;
+  if (sessionCustomerId && subCustomerId && subCustomerId !== sessionCustomerId) {
+    throw new AppError(httpStatus.FORBIDDEN, "Stripe subscription customer mismatch");
+  }
+
+  const mappedStatus = mapStripeStatusToLocal(stripeSub?.status);
+  if (!["active", "trialing"].includes(mappedStatus)) {
+    return {
+      activated: false,
+      status: mappedStatus || "pending",
+      paymentStatus,
+      subscription: null,
+    };
+  }
+
+  // Idempotently activate using the existing shared activation service
+  const activatedSub = await activateFromCheckoutSession(session);
+  const subscriptions = await subscriptionRepository.findUserSubscriptions(userId);
+
+  return {
+    activated: Boolean(activatedSub),
+    status: activatedSub?.status || mappedStatus,
+    paymentStatus,
+    subscription: activatedSub || null,
+    subscriptions,
+  };
+};
+
 export default {
   getRules,
   getPlans,
   getMySubscriptions,
   createCheckoutSession,
+  verifyCheckoutSession,
   cancelMySubscription,
   createCustomerPortalSession,
   activateFromCheckoutSession,

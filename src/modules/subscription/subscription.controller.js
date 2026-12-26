@@ -40,6 +40,22 @@ const createCheckoutSession = catchAsync(async (req, res) => {
   });
 });
 
+const verifyCheckoutSession = catchAsync(async (req, res) => {
+  const result = await subscriptionService.verifyCheckoutSession(
+    req.user.userId,
+    req.body.sessionId
+  );
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: result.activated
+      ? "Subscription verified and activated successfully"
+      : "Subscription payment is still pending confirmation",
+    data: result,
+  });
+});
+
 const cancelMySubscription = catchAsync(async (req, res) => {
   const result = await subscriptionService.cancelMySubscription(
     req.user.userId,
@@ -124,6 +140,7 @@ export default {
   getPlans,
   getMySubscriptions,
   createCheckoutSession,
+  verifyCheckoutSession,
   cancelMySubscription,
   createCustomerPortalSession,
   getAllSubscriptionsForAdmin,

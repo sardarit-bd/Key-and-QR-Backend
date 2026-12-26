@@ -14,3 +14,10 @@ export const cancelSubscriptionValidation = Joi.object({
     "any.required": "tagCode is required",
   }),
 });
+
+export const verifyCheckoutSessionValidation = Joi.object({
+  sessionId: Joi.string().trim().required().messages({
+    "string.empty": "sessionId is required",
+    "any.required": "sessionId is required",
+  }),
+});
