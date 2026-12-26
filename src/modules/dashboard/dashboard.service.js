@@ -1,6 +1,10 @@
 import Order from "../order/order.model.js";
 import QuoteAssignment from "../quoteAssignment/quoteAssignment.model.js";
 import scanRepository from "../scan/scan.repository.js";
+import {
+    isValidPreClaimInitialScan,
+    buildFallbackLatestReceivedQuoteFromScan,
+} from "../order/giftClaimInitialQuote.utils.js";
 import Tag from "../tag/tag.model.js";
 import Quote from "../quote/quote.model.js";
 import Favorite from "../favorite/favorite.model.js";
@@ -95,7 +99,7 @@ class DashboardService {
             pendingGiftOrdersCount,
             subscription,
         ] = await Promise.all([
-            receivedQuoteRepository.getLatestReceivedQuote(userId),
+            receivedQuoteRepository.getLatestNonGiftReceivedQuote(userId),
             receivedQuoteService.getDailyUsage(userId, tz),
             receivedQuoteRepository.getStatistics(userId),
             favoriteRepository.getFavoriteCountByType(userId, "quote"),
@@ -114,7 +118,7 @@ class DashboardService {
                 owner: userId,
                 isActive: true,
             })
-                .select("_id tagCode isActivated activatedAt defaultCategory subscriptionType giftClaimedAt createdAt")
+                .select("_id tagCode isActivated activatedAt defaultCategory subscriptionType giftClaimedAt resetAt createdAt")
                 .sort({ activatedAt: -1, createdAt: -1 })
                 .lean(),
             Order.countDocuments({
@@ -155,13 +159,31 @@ class DashboardService {
         );
 
         // ---- Latest Inspiration ----
+        // Recover pre-claim Initial Quote from ScanHistory for existing already-claimed physical tags
+        // when no non-gift ReceivedQuote exists yet (never falls back to Gift Message).
+        let resolvedLatestReceivedQuote = latestReceivedQuote;
+        if (!resolvedLatestReceivedQuote && Array.isArray(ownedTagDocs) && ownedTagDocs.length > 0) {
+            for (const ownedTag of ownedTagDocs) {
+                try {
+                    const lastTagScan = await scanRepository.getLastScan(ownedTag._id);
+                    if (isValidPreClaimInitialScan(lastTagScan, ownedTag)) {
+                        resolvedLatestReceivedQuote = buildFallbackLatestReceivedQuoteFromScan(
+                            lastTagScan,
+                            ownedTag
+                        );
+                        break;
+                    }
+                } catch {}
+            }
+        }
+
         let latestInspiration = {
             hasReceivedQuote: false,
             latestQuote: null,
         };
 
-        if (latestReceivedQuote) {
-            const quote = latestReceivedQuote.quote;
+        if (resolvedLatestReceivedQuote) {
+            const quote = resolvedLatestReceivedQuote.quote;
             const text = quote?.text || "";
 
             // Current favorite state (NOT the old snapshot).
@@ -175,11 +197,11 @@ class DashboardService {
                 : false;
 
             const quoteCat = quote?.category;
-            const categoryDoc = latestReceivedQuote.category;
-            const isGenericPool = !categoryDoc || categoryDoc.slug === "inspire" || categoryDoc.slug === "inspiration" || latestReceivedQuote.categorySlug === "inspire" || latestReceivedQuote.categorySlug === "inspiration";
+            const categoryDoc = resolvedLatestReceivedQuote.category;
+            const isGenericPool = !categoryDoc || categoryDoc.slug === "inspire" || categoryDoc.slug === "inspiration" || resolvedLatestReceivedQuote.categorySlug === "inspire" || resolvedLatestReceivedQuote.categorySlug === "inspiration";
 
-            let resolvedCategoryName = categoryDoc?.name || (latestReceivedQuote.categorySlug ? (latestReceivedQuote.categorySlug.charAt(0).toUpperCase() + latestReceivedQuote.categorySlug.slice(1)) : "Inspiration");
-            let resolvedCategorySlug = categoryDoc?.slug || latestReceivedQuote.categorySlug || "inspiration";
+            let resolvedCategoryName = categoryDoc?.name || (resolvedLatestReceivedQuote.categorySlug ? (resolvedLatestReceivedQuote.categorySlug.charAt(0).toUpperCase() + resolvedLatestReceivedQuote.categorySlug.slice(1)) : "Inspiration");
+            let resolvedCategorySlug = categoryDoc?.slug || resolvedLatestReceivedQuote.categorySlug || "inspiration";
 
             if (isGenericPool && quoteCat && !["inspire", "inspiration"].includes(quoteCat.toLowerCase())) {
                 if (plan === "free") {
@@ -195,8 +217,8 @@ class DashboardService {
                 quote?.isGift ||
                 quote?.isPersonalGift ||
                 quote?.order ||
-                latestReceivedQuote?.order ||
-                latestReceivedQuote?.source === "personal"
+                resolvedLatestReceivedQuote?.order ||
+                resolvedLatestReceivedQuote?.source === "personal"
             );
 
             const fallbackDedicationText =
@@ -206,7 +228,7 @@ class DashboardService {
                 quote?.editorData?.mobile?.elements?.find(el => el.id === 'el_init_text' || el.type === 'text')?.textData?.content ||
                 null;
 
-            const orderId = quote?.order ? quote.order.toString() : (latestReceivedQuote?.order ? latestReceivedQuote.order.toString() : null);
+            const orderId = quote?.order ? quote.order.toString() : (resolvedLatestReceivedQuote?.order ? resolvedLatestReceivedQuote.order.toString() : null);
 
             const hasValidQuoteDedication = Boolean(
                 quote?.giftDedication &&
@@ -240,7 +262,7 @@ class DashboardService {
                 giftSenderName,
                 orderId,
                 latestQuote: {
-                    id: latestReceivedQuote._id,
+                    id: resolvedLatestReceivedQuote._id,
                     quoteId: quote?._id || null,
                     text: text || fallbackDedicationText,
                     previewText: this.buildPreviewText(text || fallbackDedicationText),
@@ -258,7 +280,7 @@ class DashboardService {
                         icon: categoryDoc?.icon || null,
                         color: categoryDoc?.color || null,
                     },
-                    receivedAt: latestReceivedQuote.receivedAt,
+                    receivedAt: resolvedLatestReceivedQuote.receivedAt,
                     favorite: isFavorite,
                     favoriteId: favoriteMap.get(quote?._id.toString()) || null,
                     isGift: isGiftQuote,

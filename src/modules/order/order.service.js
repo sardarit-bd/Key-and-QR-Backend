@@ -28,6 +28,11 @@ import { enqueueOutboxEvent, triggerOutboxWakeup } from "../outbox/outbox.servic
 import { OUTBOX_EVENT_TYPES } from "../../jobs/outboxWorker.job.js";
 import PendingQuote from "../../models/pendingQuote.model.js";
 import ReceivedQuote from "../received-quote/receivedQuote.model.js";
+import scanRepository from "../scan/scan.repository.js";
+import {
+  isValidPreClaimInitialScan,
+  buildBackfillReceivedQuotePayload,
+} from "./giftClaimInitialQuote.utils.js";
 import { getDayKey } from "../../utils/dateUtils.js";
 
 // ============================================================
@@ -2049,6 +2054,30 @@ const claimGiftOrder = async (orderId, userId, tagCode = null) => {
         }
       } catch (recvErr) {
         logger.warn("Failed to create initial ReceivedQuote in claimGiftOrder:", recvErr);
+      }
+
+      // Backfill the guest's pre-claim non-gift Initial Quote from ScanHistory (idempotent, no new reveal)
+      try {
+        const lastTagScan = await scanRepository.getLastScan(targetTagId);
+        if (isValidPreClaimInitialScan(lastTagScan, claimedTag)) {
+          const existingInitialReceived = await ReceivedQuote.findOne({
+            user: userId,
+            quote: lastTagScan.quote._id,
+            source: { $ne: "personal" },
+          }).session(session);
+
+          if (!existingInitialReceived) {
+            const backfillPayload = buildBackfillReceivedQuotePayload({
+              userId,
+              lastScan: lastTagScan,
+              tag: claimedTag,
+              orderId,
+            });
+            await ReceivedQuote.create([backfillPayload], { session });
+          }
+        }
+      } catch (backfillErr) {
+        logger.warn("Failed to backfill pre-claim Initial Quote in claimGiftOrder:", backfillErr);
       }
 
       // Atomic Transactional Outbox: persist gift claim notifications in the SAME transaction
