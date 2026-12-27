@@ -61,7 +61,7 @@ const LAST_SCAN_QUOTE_POPULATE_FIELDS =
 
 const getLastScan = async (tagId) => {
   return ScanHistory.findOne({ tag: tagId })
-    .sort({ createdAt: -1 })
+    .sort({ revealedAt: -1, createdAt: -1 })
     .populate("quote", LAST_SCAN_QUOTE_POPULATE_FIELDS);
 };
 
