@@ -64,6 +64,14 @@ const updateAnnouncementBanner = async (payload, userId) => {
   return await heroRepository.updateAnnouncementBanner(payload, userId);
 };
 
+const getReturnPolicy = async () => {
+  return await heroRepository.getReturnPolicy();
+};
+
+const updateReturnPolicy = async (payload, userId) => {
+  return await heroRepository.updateReturnPolicy(payload, userId);
+};
+
 export default {
   getHeroContent,
   updateHeroContent,
@@ -71,5 +79,7 @@ export default {
   updateShopHeroContent,
   getAnnouncementBanner,
   updateAnnouncementBanner,
+  getReturnPolicy,
+  updateReturnPolicy,
 };
 
