@@ -10,6 +10,7 @@ import {
   updateHeroValidation,
   updateShopHeroValidation,
   updateAnnouncementBannerValidation,
+  updateReturnPolicyValidation,
 } from "./hero.validation.js";
 
 const router = express.Router();
@@ -24,6 +25,9 @@ router.get("/shop-hero", heroController.getShopHeroContent);
 // Public route — get announcement banner content
 router.get("/announcement-banner", heroController.getAnnouncementBanner);
 router.get("/announcement", heroController.getAnnouncementBanner);
+
+// Public route — get return & refund policy content
+router.get("/return-policy", heroController.getReturnPolicy);
 
 // Admin only — upload a new hero / shop-hero image to Cloudinary ----
 router.post(
@@ -75,6 +79,15 @@ router.put(
   roleMiddleware(roles.ADMIN),
   validateRequest(updateAnnouncementBannerValidation),
   heroController.updateAnnouncementBanner
+);
+
+// Admin only — update return & refund policy content
+router.put(
+  "/return-policy",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  validateRequest(updateReturnPolicyValidation),
+  heroController.updateReturnPolicy
 );
 
 // Backward-compatible legacy route (used by the frozen legacy admin page):

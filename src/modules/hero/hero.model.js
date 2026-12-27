@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { DEFAULT_RETURN_POLICY } from "./returnPolicy.defaults.js";
 
 const heroCtaSchema = new mongoose.Schema(
   {
@@ -22,6 +23,29 @@ const heroFeatureSchema = new mongoose.Schema(
     icon: { type: String, default: "Sparkles", trim: true },
     title: { type: String, default: "", trim: true },
     description: { type: String, default: "", trim: true },
+    returnPolicy: {
+      type: new mongoose.Schema(
+        {
+          title: { type: String, default: DEFAULT_RETURN_POLICY.title, trim: true },
+          intro: { type: String, default: DEFAULT_RETURN_POLICY.intro, trim: true },
+          sections: {
+            type: [
+              new mongoose.Schema(
+                {
+                  heading: { type: String, required: true, trim: true },
+                  paragraphs: { type: [String], default: [] },
+                },
+                { _id: false }
+              ),
+            ],
+            default: () => DEFAULT_RETURN_POLICY.sections,
+          },
+        },
+        { _id: false }
+      ),
+      default: () => DEFAULT_RETURN_POLICY,
+    },
+
     enabled: { type: Boolean, default: true },
     order: { type: Number, default: 0 },
   },
@@ -85,7 +109,30 @@ const heroSectionSchema = new mongoose.Schema(
                   text: { type: String, required: true, trim: true },
                   icon: { type: String, default: "Sparkles", trim: true },
                   linkUrl: { type: String, default: "", trim: true },
-                  enabled: { type: Boolean, default: true },
+                  returnPolicy: {
+      type: new mongoose.Schema(
+        {
+          title: { type: String, default: DEFAULT_RETURN_POLICY.title, trim: true },
+          intro: { type: String, default: DEFAULT_RETURN_POLICY.intro, trim: true },
+          sections: {
+            type: [
+              new mongoose.Schema(
+                {
+                  heading: { type: String, required: true, trim: true },
+                  paragraphs: { type: [String], default: [] },
+                },
+                { _id: false }
+              ),
+            ],
+            default: () => DEFAULT_RETURN_POLICY.sections,
+          },
+        },
+        { _id: false }
+      ),
+      default: () => DEFAULT_RETURN_POLICY,
+    },
+
+    enabled: { type: Boolean, default: true },
                 },
                 { _id: true }
               ),
@@ -116,6 +163,29 @@ const heroSectionSchema = new mongoose.Schema(
         text: "FREE SHIPPING ON ORDERS OVER $50",
         linkUrl: "",
       }),
+    },
+
+    returnPolicy: {
+      type: new mongoose.Schema(
+        {
+          title: { type: String, default: DEFAULT_RETURN_POLICY.title, trim: true },
+          intro: { type: String, default: DEFAULT_RETURN_POLICY.intro, trim: true },
+          sections: {
+            type: [
+              new mongoose.Schema(
+                {
+                  heading: { type: String, required: true, trim: true },
+                  paragraphs: { type: [String], default: [] },
+                },
+                { _id: false }
+              ),
+            ],
+            default: () => DEFAULT_RETURN_POLICY.sections,
+          },
+        },
+        { _id: false }
+      ),
+      default: () => DEFAULT_RETURN_POLICY,
     },
 
     enabled: { type: Boolean, default: true },

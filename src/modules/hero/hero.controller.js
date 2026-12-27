@@ -75,6 +75,30 @@ const updateAnnouncementBanner = catchAsync(async (req, res) => {
   });
 });
 
+// Public: get return & refund policy content
+const getReturnPolicy = catchAsync(async (req, res) => {
+  const result = await heroService.getReturnPolicy();
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Return & Refund Policy fetched successfully",
+    data: result,
+  });
+});
+
+// Admin only: update return & refund policy content
+const updateReturnPolicy = catchAsync(async (req, res) => {
+  const result = await heroService.updateReturnPolicy(req.body, req.user.userId);
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Return & Refund Policy updated successfully",
+    data: result,
+  });
+});
+
 export default {
   getHeroContent,
   updateHeroContent,
@@ -82,5 +106,7 @@ export default {
   updateShopHeroContent,
   getAnnouncementBanner,
   updateAnnouncementBanner,
+  getReturnPolicy,
+  updateReturnPolicy,
 };
 

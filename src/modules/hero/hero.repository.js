@@ -1,4 +1,5 @@
 import Hero from "./hero.model.js";
+import { normalizeReturnPolicy } from "./returnPolicy.defaults.js";
 
 const HERO_KEY = "homepage-hero";
 
@@ -172,6 +173,40 @@ const updateAnnouncementBanner = async (payload, userId) => {
   ).populate("updatedBy", "name email");
 };
 
+/**
+ * Get the Return & Refund Policy from the singleton hero document.
+ */
+const getReturnPolicy = async () => {
+  const hero = await getHero();
+  const normalized = normalizeReturnPolicy(hero.returnPolicy);
+  return {
+    ...normalized,
+    updatedAt: hero.updatedAt || new Date().toISOString(),
+  };
+};
+
+/**
+ * Update the Return & Refund Policy on the singleton hero document.
+ */
+const updateReturnPolicy = async (payload, userId) => {
+  const existing = await getHero();
+  const normalized = normalizeReturnPolicy(payload);
+
+  const updated = await Hero.findByIdAndUpdate(
+    existing._id,
+    {
+      returnPolicy: normalized,
+      updatedBy: userId,
+    },
+    { returnDocument: "after", runValidators: true }
+  ).populate("updatedBy", "name email");
+
+  return {
+    ...normalizeReturnPolicy(updated?.returnPolicy),
+    updatedAt: updated?.updatedAt || new Date().toISOString(),
+  };
+};
+
 export default {
   getHero,
   updateHero,
@@ -179,5 +214,7 @@ export default {
   updateShopHero,
   getAnnouncementBanner,
   updateAnnouncementBanner,
+  getReturnPolicy,
+  updateReturnPolicy,
 };
 

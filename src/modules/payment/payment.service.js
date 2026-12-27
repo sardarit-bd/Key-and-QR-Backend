@@ -3,6 +3,7 @@ import PAYMENT_CONFIG from "../../config/payment.config.js";
 import PAYMENT_STATUS from "../../config/paymentStatus.js";
 import AppError from "../../utils/AppError.js";
 import httpStatus from "../../constants/httpStatus.js";
+import { buildOrderStripeLineItems } from "../order/orderPricing.utils.js";
 import orderService from "../order/order.service.js";
 import Order from "../order/order.model.js";
 import logger from "../../utils/logger.js";
@@ -145,52 +146,7 @@ class PaymentService {
      * Build Stripe Line Items from Order
      */
     buildLineItems(order) {
-        const lineItems = [];
-
-        if (order.items && order.items.length > 0) {
-            for (const item of order.items) {
-                const product = item.product || {};
-                lineItems.push({
-                    price_data: {
-                        currency: PAYMENT_CONFIG.getCurrency(),
-                        product_data: {
-                            name: product.name || "Product",
-                            images: product.image?.url ? [product.image.url] : [],
-                        },
-                        unit_amount: Math.round(item.unitPrice * 100),
-                    },
-                    quantity: item.quantity,
-                });
-            }
-        } else if (order.product) {
-            const product = order.product || {};
-            lineItems.push({
-                price_data: {
-                    currency: PAYMENT_CONFIG.getCurrency(),
-                    product_data: {
-                        name: product.name || "Product",
-                        images: product.image?.url ? [product.image.url] : [],
-                    },
-                    unit_amount: Math.round((order.product.price || 0) * 100),
-                },
-                quantity: order.quantity || 1,
-            });
-        }
-
-        if (order.shippingCost && order.shippingCost > 0) {
-            lineItems.push({
-                price_data: {
-                    currency: PAYMENT_CONFIG.getCurrency(),
-                    product_data: {
-                        name: "Shipping",
-                    },
-                    unit_amount: Math.round(order.shippingCost * 100),
-                },
-                quantity: 1,
-            });
-        }
-
-        return lineItems;
+        return buildOrderStripeLineItems(order, PAYMENT_CONFIG.getCurrency());
     }
 
     /**

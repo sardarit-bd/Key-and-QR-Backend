@@ -18,6 +18,12 @@ import streakService from "../streak/streak.service.js";
 import User from "../../models/user.model.js";
 import quoteRepository from "../quote/quote.repository.js";
 import { getDayKey, getNextAvailableAt } from "../../utils/dateUtils.js";
+import {
+    isGiftQuote,
+    hasValidGiftDedication,
+    isGiftCeremonyPending,
+    resolveScanTimestamp,
+} from "./tagUnlock.utils.js";
 
 const ROLLING_24H_MS = 24 * 60 * 60 * 1000;
 
@@ -284,8 +290,16 @@ const resolveGiftDedication = async (tag) => {
         return { giftQuote: null, giftDedication: null };
     }
 
+    const rawDedicationText = giftQuote?.giftDedication?.text || giftQuote?.text || tag.personalMessage;
+    const normalizedDedicationText =
+        typeof rawDedicationText === "string" ? rawDedicationText.trim() : "";
+
+    if (!normalizedDedicationText) {
+        return { giftQuote, giftDedication: null };
+    }
+
     const giftDedication = {
-        text: giftQuote?.giftDedication?.text || giftQuote?.text || tag.personalMessage,
+        text: normalizedDedicationText,
         senderName: giftQuote?.giftDedication?.senderName || giftQuote?.giftSenderName || giftQuote?.author || "A loved one",
         quoteId: giftQuote?._id || null,
         recipientName: giftQuote?.giftDedication?.recipientName || null,
@@ -400,7 +414,14 @@ const publicUnlock = async (tagCode, user = null, tzOrReq = null) => {
     const isAlreadyOwned = Boolean(tag.owner && (!user || tag.owner.toString() !== (user._id || user.id || user.userId)?.toString()));
     const isOwner = Boolean(user && tag.owner && tag.owner.toString() === (user._id || user.id || user.userId)?.toString());
     // Gifted first-scan ceremony is strictly separate from normal quote reveal quota
-    const giftCeremonyPending = Boolean(giftDedication && !tag.giftOpenedAt && (!isTagClaimed || !isAlreadyOwned));
+    // and never blocks daily quote access once the gift was opened or first reveal completed.
+    const giftCeremonyPending = isGiftCeremonyPending({
+        giftDedication,
+        giftOpenedAt: tag.giftOpenedAt,
+        firstRevealCompleted: tag.firstRevealCompleted,
+        isTagClaimed,
+        isAlreadyOwned,
+    });
 
     // Resolve user tier and daily limit (free: 1 per rolling 24h, subscriber: 3/day).
     let isSubscriber = false;
@@ -431,14 +452,15 @@ const publicUnlock = async (tagCode, user = null, tzOrReq = null) => {
 
     // Always fetch the most recent scan on this tag so "View Current Quote" works even after 24h passes
     const lastTagScan = await scanRepository.getLastScan(tag._id);
+    const lastScanAt = resolveScanTimestamp(lastTagScan);
     if (
         lastTagScan?.quote &&
         lastTagScan.quote.isActive !== false &&
-        !lastTagScan.quote.isPersonalGift &&
-        isRecordAfterTagReset(lastTagScan.createdAt, tag.resetAt)
+        !isGiftQuote(lastTagScan.quote) &&
+        isRecordAfterTagReset(lastScanAt, tag.resetAt)
     ) {
         latestRevealedQuote = lastTagScan.quote;
-        latestRevealedAt = lastTagScan.createdAt ? new Date(lastTagScan.createdAt) : null;
+        latestRevealedAt = lastScanAt;
         latestSource = lastTagScan.sourceType || "scan";
     }
 
@@ -447,6 +469,19 @@ const publicUnlock = async (tagCode, user = null, tzOrReq = null) => {
         // Free physical tag: strict rolling 24-hour window from last reveal
         if (latestRevealedAt && nowMs - latestRevealedAt.getTime() < ROLLING_24H_MS) {
             usedToday = 1;
+        }
+        if (
+            usedToday === 0 &&
+            tag.lastRevealedAt &&
+            isRecordAfterTagReset(tag.lastRevealedAt, tag.resetAt)
+        ) {
+            const tagRevealedAt = new Date(tag.lastRevealedAt);
+            if (!Number.isNaN(tagRevealedAt.getTime()) && nowMs - tagRevealedAt.getTime() < ROLLING_24H_MS) {
+                usedToday = 1;
+                if (!latestRevealedAt) {
+                    latestRevealedAt = tagRevealedAt;
+                }
+            }
         }
         if (authUserId && usedToday === 0) {
             const recentReceived = await receivedQuoteRepository.getQuotesWithin24Hours(authUserId, tag._id);
@@ -457,7 +492,7 @@ const publicUnlock = async (tagCode, user = null, tzOrReq = null) => {
                 recentReceived &&
                 recentReceived.length > 0 &&
                 recentReceived[0]?.quote &&
-                !recentReceived[0].quote.isPersonalGift &&
+                !isGiftQuote(recentReceived[0].quote) &&
                 isRecordAfterTagReset(recAt, tag.resetAt)
             ) {
                 latestRevealedQuote = recentReceived[0].quote;
@@ -559,14 +594,16 @@ const publicUnlock = async (tagCode, user = null, tzOrReq = null) => {
         isAlreadyOwned,
         isOwner,
         ...(formattedLatestQuote || {}),
+        isPersonalMessage: false,
         audioTrack: previewAudio || formattedLatestQuote?.audioTrack || null,
         canReveal,
         remainingQuotesToday,
         dailyLimitReached,
         nextResetTime,
         timeUntilResetMs,
+        usedToday,
         latestQuote: formattedLatestQuote,
-        giftDedication: giftDedication || null,
+        giftDedication: hasValidGiftDedication(giftDedication) ? giftDedication : null,
         giftCeremonyPending,
         giftOpenedAt: tag.giftOpenedAt || null,
         needsCategorySelection,
@@ -690,16 +727,16 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
     const nowMs = Date.now();
 
     const lastTagScan = await scanRepository.getLastScan(tag._id);
+    const lastScanAt = resolveScanTimestamp(lastTagScan);
     if (
         lastTagScan?.quote &&
         lastTagScan.quote.isActive !== false &&
-        !lastTagScan.quote.isPersonalGift &&
-        isRecordAfterTagReset(lastTagScan.createdAt, tag.resetAt)
+        !isGiftQuote(lastTagScan.quote) &&
+        isRecordAfterTagReset(lastScanAt, tag.resetAt)
     ) {
-        const scanAt = lastTagScan.createdAt ? new Date(lastTagScan.createdAt) : null;
-        if (scanAt && nowMs - scanAt.getTime() < ROLLING_24H_MS) {
+        if (lastScanAt && nowMs - lastScanAt.getTime() < ROLLING_24H_MS) {
             existingActiveQuote = lastTagScan.quote;
-            existingActiveAt = scanAt;
+            existingActiveAt = lastScanAt;
             existingSourceType = lastTagScan.sourceType || "scan";
         }
     }
@@ -707,7 +744,7 @@ const revealQuote = async (tagCode, user = null, category = null, tzOrReq = null
     if (!existingActiveQuote && !isSubscriber) {
         try {
             const recentReceived = await receivedQuoteRepository.getQuotesWithin24Hours(authUserId || tag.owner || null, tag._id);
-            if (recentReceived && recentReceived.length > 0 && recentReceived[0]?.quote && !recentReceived[0].quote.isPersonalGift) {
+            if (recentReceived && recentReceived.length > 0 && recentReceived[0]?.quote && !isGiftQuote(recentReceived[0].quote)) {
                 const recAt = recentReceived[0].receivedAt ? new Date(recentReceived[0].receivedAt) : new Date(recentReceived[0].createdAt);
                 if (recAt && isRecordAfterTagReset(recAt, tag.resetAt) && nowMs - recAt.getTime() < ROLLING_24H_MS) {
                     existingActiveQuote = recentReceived[0].quote;

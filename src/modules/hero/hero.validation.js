@@ -122,4 +122,40 @@ export const updateAnnouncementBannerValidation = Joi.object({
   linkUrl: Joi.string().max(500).allow("").optional(),
 });
 
+const returnPolicySectionValidation = Joi.object({
+  heading: Joi.string().trim().min(1).max(200).required().messages({
+    "string.empty": "Section heading is required",
+    "string.max": "Section heading cannot exceed 200 characters",
+    "any.required": "Section heading is required",
+  }),
+  paragraphs: Joi.array()
+    .items(
+      Joi.string().trim().min(1).max(2000).messages({
+        "string.empty": "Paragraph text cannot be empty",
+        "string.max": "Paragraph text cannot exceed 2000 characters",
+      })
+    )
+    .min(1)
+    .max(20)
+    .required(),
+});
+
+export const updateReturnPolicyValidation = Joi.object({
+  title: Joi.string().trim().min(1).max(200).required().messages({
+    "string.empty": "Policy title is required",
+    "string.max": "Policy title cannot exceed 200 characters",
+    "any.required": "Policy title is required",
+  }),
+  intro: Joi.string().trim().min(1).max(2000).required().messages({
+    "string.empty": "Policy intro is required",
+    "string.max": "Policy intro cannot exceed 2000 characters",
+    "any.required": "Policy intro is required",
+  }),
+  sections: Joi.array()
+    .items(returnPolicySectionValidation)
+    .min(1)
+    .max(20)
+    .required(),
+});
+
 

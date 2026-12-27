@@ -98,75 +98,25 @@ const buildOrderItems = async (items, isGuest = false) => {
   return { items: orderItems, subtotal };
 };
 
+import {
+  buildOrderStripeLineItems,
+  calculateGiftFee,
+  calculateOrderTotals,
+} from "./orderPricing.utils.js";
+
 // ============================================================
 // HELPER: Calculate order totals
 // ============================================================
 
-const calculateTotals = (subtotal, shippingCost = 0, discount = 0) => {
-  const grandTotal = subtotal + shippingCost - discount;
-  return {
-    subtotal,
-    shippingCost,
-    discount,
-    grandTotal: Math.max(grandTotal, 0),
-  };
-};
+const calculateTotals = (subtotal, shippingCost = 0, discount = 0, giftFee = 0) =>
+  calculateOrderTotals(subtotal, shippingCost, discount, giftFee);
 
 // ============================================================
 // HELPER: Create Stripe line items
 // ============================================================
 
-const createStripeLineItems = (order) => {
-  const lineItems = [];
-
-  // Multi-product: use items
-  if (order.items && order.items.length > 0) {
-    for (const item of order.items) {
-      const product = item.product || {};
-      lineItems.push({
-        price_data: {
-          currency: PAYMENT_CONFIG.getCurrency(),
-          product_data: {
-            name: product.name || "Product",
-            images: product.image?.url ? [product.image.url] : [],
-          },
-          unit_amount: Math.round(item.unitPrice * 100),
-        },
-        quantity: item.quantity,
-      });
-    }
-  } else if (order.product) {
-    // Legacy: single product
-    const product = order.product || {};
-    lineItems.push({
-      price_data: {
-        currency: PAYMENT_CONFIG.getCurrency(),
-        product_data: {
-          name: product.name || "Product",
-          images: product.image?.url ? [product.image.url] : [],
-        },
-        unit_amount: Math.round((order.product.price || 0) * 100),
-      },
-      quantity: order.quantity || 1,
-    });
-  }
-
-  // Include shipping charge if present
-  if (order.shippingCost && order.shippingCost > 0) {
-    lineItems.push({
-      price_data: {
-        currency: PAYMENT_CONFIG.getCurrency(),
-        product_data: {
-          name: "Shipping",
-        },
-        unit_amount: Math.round(order.shippingCost * 100),
-      },
-      quantity: 1,
-    });
-  }
-
-  return lineItems;
-};
+const createStripeLineItems = (order) =>
+  buildOrderStripeLineItems(order, PAYMENT_CONFIG.getCurrency());
 
 // ============================================================
 // HELPER: Get product stock with caching (for backend)
@@ -631,9 +581,6 @@ const createOrder = async (userId, payload, isGuest = false) => {
     throw new AppError(httpStatus.BAD_REQUEST, "No products specified");
   }
 
-  // ************* Calculate order totals *************
-  const totals = calculateTotals(subtotal, 0, 0);
-
   // ************* Build shipping address *************
   const shippingAddress = {
     fullName: payload.fullName || payload.shippingAddress?.fullName || null,
@@ -711,12 +658,22 @@ const createOrder = async (userId, payload, isGuest = false) => {
     resolvedGiftMessages.length > 0 ||
     items.some((i) => i.purchaseType === "gift");
 
+  // ************* Calculate order totals (server-authoritative) *************
+  const giftFee = calculateGiftFee({
+    isGiftOrder,
+    giftMessage: resolvedGiftMessage,
+    giftMessages: resolvedGiftMessages,
+    items,
+  });
+  const totals = calculateTotals(subtotal, 0, 0, giftFee);
+
   // ************* Build order data *************
   const orderData = {
     user: userId || null,
     guestCustomer,
     items,
     subtotal: totals.subtotal,
+    giftFee: totals.giftFee,
     shippingCost: totals.shippingCost,
     discount: totals.discount,
     grandTotal: totals.grandTotal,
@@ -953,7 +910,6 @@ const createManualOrder = async (payload) => {
     });
   }
 
-  const grandTotal = subtotal;
   const isGiftOrder = items.some((i) => i.purchaseType === "gift");
   const resolvedGiftOption =
     payload.giftOption === "different" || items.some((i) => i.giftOption === "different")
@@ -967,6 +923,14 @@ const createManualOrder = async (payload) => {
     typeof payload.giftSenderName === "string" && payload.giftSenderName.trim() !== ""
       ? payload.giftSenderName.trim()
       : null;
+  const manualGiftMessages = items.flatMap((i) => i.giftMessages || []);
+  const manualGiftFee = calculateGiftFee({
+    isGiftOrder,
+    giftMessage: normalizedGiftMessage,
+    giftMessages: manualGiftMessages,
+    items,
+  });
+  const manualTotals = calculateTotals(subtotal, 0, 0, manualGiftFee);
 
   const shippingAddress = {
     fullName: payload.fullName,
@@ -994,10 +958,11 @@ const createManualOrder = async (payload) => {
     user: null,
     guestCustomer,
     items,
-    subtotal,
-    shippingCost: 0,
-    discount: 0,
-    grandTotal,
+    subtotal: manualTotals.subtotal,
+    giftFee: manualTotals.giftFee,
+    shippingCost: manualTotals.shippingCost,
+    discount: manualTotals.discount,
+    grandTotal: manualTotals.grandTotal,
     purchaseType: isGiftOrder ? "gift" : "self",
     giftOption: resolvedGiftOption,
     giftMessage: normalizedGiftMessage,
