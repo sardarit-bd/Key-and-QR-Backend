@@ -1,5 +1,6 @@
 import Category from "../modules/category/category.model.js";
 import logger from "../utils/logger.js";
+import BRAND_COLORS from "../constants/brandColors.js";
 
 const initialCategories = [
   {
@@ -7,7 +8,7 @@ const initialCategories = [
     slug: "inspire",
     description: "Daily inspiration to spark your day",
     icon: "Sparkles",
-    color: "#f59e0b",
+    color: BRAND_COLORS.WARNING_AMBER,
     sortOrder: 0,
     isActive: true,
     isPremium: false,
@@ -57,7 +58,7 @@ const initialCategories = [
     slug: "gratitude",
     description: "Quotes on thankfulness and appreciation",
     icon: "HandHeart",
-    color: "#eab308",
+    color: BRAND_COLORS.GOLD,
     sortOrder: 5,
     isActive: true,
     isPremium: false,

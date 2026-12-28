@@ -1,4 +1,5 @@
 import env from "../config/env.js";
+import BRAND_COLORS from "../constants/brandColors.js";
 
 const escapeHtml = (value = "") =>
   String(value)
@@ -10,7 +11,7 @@ const escapeHtml = (value = "") =>
 
 const wrapLayout = (title, bodyHtml) => `
   <div style="font-family: Arial, sans-serif; background-color: #121212; color: #ffffff; padding: 32px; border-radius: 12px; max-width: 600px; margin: 0 auto; border: 1px solid rgba(234, 179, 8, 0.3);">
-    <h2 style="color: #eab308; margin-top: 0;">${title}</h2>
+    <h2 style="color: ${BRAND_COLORS.GOLD}; margin-top: 0;">${title}</h2>
     ${bodyHtml}
     <p style="margin-top: 28px; font-size: 12px; color: #888888; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 16px;">
       MyInspireTag &mdash; Daily Inspiration, Carried With You.
@@ -29,7 +30,7 @@ export const emailVerificationOtpTemplate = ({ name, otp, expiresMinutes = 15 })
         Enter the 6-digit verification code below to verify your MyInspireTag account:
       </p>
       <div style="margin: 24px 0; text-align: center;">
-        <span style="display: inline-block; font-size: 32px; font-weight: bold; letter-spacing: 8px; padding: 14px 28px; background: #1e1e1e; border: 1px solid rgba(234, 179, 8, 0.5); border-radius: 10px; color: #eab308;">
+        <span style="display: inline-block; font-size: 32px; font-weight: bold; letter-spacing: 8px; padding: 14px 28px; background: #1e1e1e; border: 1px solid ${BRAND_COLORS.GOLD_BORDER_RGBA}; border-radius: 10px; color: ${BRAND_COLORS.GOLD};">
           ${escapeHtml(otp)}
         </span>
       </div>
@@ -98,7 +99,7 @@ export const adminNewOrderAlertTemplate = ({ order, customerEmail }) => {
         <p style="margin: 4px 0;"><strong>Total Paid:</strong> $${escapeHtml(total)}</p>
       </div>
       <p>
-        <a href="${escapeHtml(env.clientUrl)}/dashboard/admin/orders" style="display: inline-block; padding: 10px 20px; background: #eab308; color: #000000; text-decoration: none; border-radius: 6px; font-weight: bold;">
+        <a href="${escapeHtml(env.clientUrl)}/dashboard/admin/orders" style="display: inline-block; padding: 10px 20px; background: ${BRAND_COLORS.GOLD}; color: #000000; text-decoration: none; border-radius: 6px; font-weight: bold;">
           Open Admin Orders
         </a>
       </p>
@@ -156,7 +157,7 @@ export const subscriptionLifecycleTemplate = ({ event, name, periodEnd = null })
           We were unable to process your latest MyInspireTag Premium renewal payment. Please update your payment method in your dashboard to keep unlimited access active.
         </p>
         <p style="margin-top: 20px;">
-          <a href="${escapeHtml(env.clientUrl)}/dashboard/user/premium" style="display: inline-block; padding: 10px 20px; background: #eab308; color: #000000; text-decoration: none; border-radius: 6px; font-weight: bold;">
+          <a href="${escapeHtml(env.clientUrl)}/dashboard/user/premium" style="display: inline-block; padding: 10px 20px; background: ${BRAND_COLORS.GOLD}; color: #000000; text-decoration: none; border-radius: 6px; font-weight: bold;">
             Manage Subscription
           </a>
         </p>

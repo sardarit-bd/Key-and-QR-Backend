@@ -8,6 +8,7 @@ import subscriptionRules from "./subscription.config.js";
 import authRepository from "../auth/auth.repository.js";
 import sendEmail from "../../utils/sendEmail.js";
 import { subscriptionLifecycleTemplate } from "../../templates/emailTemplates.js";
+import BRAND_COLORS from "../../constants/brandColors.js";
 import logger from "../../utils/logger.js";
 import User from "../../models/user.model.js";
 import Tag from "../tag/tag.model.js";
@@ -483,7 +484,7 @@ const activateFromCheckoutSession = async (session) => {
         subject: "Welcome to MyInspireTag Premium!",
         html: `
           <div style="font-family: Arial, sans-serif; background-color: #121212; color: #ffffff; padding: 32px; border-radius: 12px; max-width: 600px; margin: 0 auto; border: 1px solid rgba(234, 179, 8, 0.3);">
-            <h1 style="color: #eab308; margin-top: 0; font-size: 24px;">✨ Welcome to MyInspireTag Premium!</h1>
+            <h1 style="color: ${BRAND_COLORS.GOLD}; margin-top: 0; font-size: 24px;">✨ Welcome to MyInspireTag Premium!</h1>
             <p style="color: #d1d5db; font-size: 15px; line-height: 1.6;">
               Hi ${userDoc?.name || "Friend"},
             </p>
@@ -491,7 +492,7 @@ const activateFromCheckoutSession = async (session) => {
               Thank you for subscribing! Your Premium membership is now <strong>active</strong>.
             </p>
             <div style="background-color: #1c1917; padding: 20px; border-radius: 8px; margin: 24px 0; border: 1px solid #292524;">
-              <h3 style="color: #facc15; margin-top: 0; font-size: 16px;">Your Premium Privileges:</h3>
+              <h3 style="color: ${BRAND_COLORS.GOLD_LIGHT}; margin-top: 0; font-size: 16px;">Your Premium Privileges:</h3>
               <ul style="color: #e5e7eb; font-size: 14px; line-height: 1.8; margin-bottom: 0; padding-left: 20px;">
                 <li>Unlimited daily inspirational quote unlocks (up to 3 daily quotes).</li>
                 <li>Exclusive premium categories & mood themes.</li>
@@ -503,7 +504,7 @@ const activateFromCheckoutSession = async (session) => {
               You can manage your subscription anytime from your account dashboard.
             </p>
             <div style="margin-top: 28px; text-align: center;">
-              <a href="${env.clientUrl}/dashboard/user" style="background-color: #eab308; color: #000000; padding: 12px 28px; border-radius: 8px; font-weight: bold; text-decoration: none; display: inline-block;">
+              <a href="${env.clientUrl}/dashboard/user" style="background-color: ${BRAND_COLORS.GOLD}; color: #000000; padding: 12px 28px; border-radius: 8px; font-weight: bold; text-decoration: none; display: inline-block;">
                 Go to Dashboard
               </a>
             </div>

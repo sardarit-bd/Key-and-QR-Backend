@@ -7,6 +7,7 @@ import Quote from "../quote/quote.model.js";
 import PendingQuote from "../../models/pendingQuote.model.js";
 import Subscription from "../subscription/subscription.model.js";
 import Category from "../category/category.model.js";
+import BRAND_COLORS from "../../constants/brandColors.js";
 
 const createAdmin = async (payload) => {
     return User.create(payload);
@@ -539,8 +540,8 @@ const getDashboardAnalytics = async ({ range = "30d", startDate, endDate } = {})
 
     // Process Orders By Status
     const ordersByStatusMap = {
-        pending: { name: "Pending", count: 0, value: 0, color: "#f59e0b" },
-        processing: { name: "Processing", count: 0, value: 0, color: "#eab308" },
+        pending: { name: "Pending", count: 0, value: 0, color: BRAND_COLORS.WARNING_AMBER },
+        processing: { name: "Processing", count: 0, value: 0, color: BRAND_COLORS.WARNING_YELLOW },
         assigned: { name: "Assigned", count: 0, value: 0, color: "#3b82f6" },
         shipped: { name: "Shipped", count: 0, value: 0, color: "#14b8a6" },
         delivered: { name: "Delivered", count: 0, value: 0, color: "#10b981" },
@@ -568,7 +569,7 @@ const getDashboardAnalytics = async ({ range = "30d", startDate, endDate } = {})
     // Process Payment Health
     const paymentHealthMap = {
         paid: { name: "Paid", count: 0, amount: 0, color: "#10b981" },
-        pending: { name: "Pending", count: 0, amount: 0, color: "#f59e0b" },
+        pending: { name: "Pending", count: 0, amount: 0, color: BRAND_COLORS.WARNING_AMBER },
         failed: { name: "Failed", count: 0, amount: 0, color: "#ef4444" },
         refunded: { name: "Refunded", count: 0, amount: 0, color: "#6b7280" },
     };
@@ -612,7 +613,7 @@ const getDashboardAnalytics = async ({ range = "30d", startDate, endDate } = {})
     const totalStockProducts = inStockCount + lowStockCount + outOfStockCount;
     const inventoryHealthList = [
         { name: "In Stock", count: inStockCount, percentage: totalStockProducts > 0 ? Math.round((inStockCount / totalStockProducts) * 1000) / 10 : 0, color: "#10b981" },
-        { name: "Low Stock", count: lowStockCount, percentage: totalStockProducts > 0 ? Math.round((lowStockCount / totalStockProducts) * 1000) / 10 : 0, color: "#f59e0b" },
+        { name: "Low Stock", count: lowStockCount, percentage: totalStockProducts > 0 ? Math.round((lowStockCount / totalStockProducts) * 1000) / 10 : 0, color: BRAND_COLORS.WARNING_AMBER },
         { name: "Out of Stock", count: outOfStockCount, percentage: totalStockProducts > 0 ? Math.round((outOfStockCount / totalStockProducts) * 1000) / 10 : 0, color: "#ef4444" },
     ];
 
@@ -664,7 +665,7 @@ const getDashboardAnalytics = async ({ range = "30d", startDate, endDate } = {})
 
     // Quote Moderation
     const quoteModeration = [
-        { name: "Pending", count: pendingQuotesCount, color: "#f59e0b" },
+        { name: "Pending", count: pendingQuotesCount, color: BRAND_COLORS.WARNING_AMBER },
         { name: "Approved", count: totalQuotesCount, color: "#10b981" },
     ];
 
