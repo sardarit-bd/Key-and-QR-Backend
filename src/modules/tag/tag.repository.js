@@ -17,6 +17,9 @@ const findByTagCode = async (tagCode) => {
 const getAllTags = async (query = {}) => {
   const { page = 1, limit = 10, search, batchId, isActivated, isActive, unused, subscriptionType, status } = query;
 
+  const parsedPage = Math.max(1, parseInt(page, 10) || 1);
+  const parsedLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 10));
+
   const filter = {};
 
   if (batchId) {
@@ -24,32 +27,30 @@ const getAllTags = async (query = {}) => {
   }
 
   if (search) {
-    const normalizedSearch = String(search).trim().toUpperCase();
+    const normalizedSearch = String(search).trim();
     if (normalizedSearch) {
       const escaped = normalizedSearch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      if (normalizedSearch.startsWith("BATCH-")) {
-        filter.batchId = { $regex: `^${escaped}` };
-      } else if (/^[A-Z0-9_-]+-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{5}(-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{5}){3}$/.test(normalizedSearch)) {
-        filter.tagCode = normalizedSearch;
+      if (normalizedSearch.toUpperCase().startsWith("BATCH-")) {
+        filter.batchId = { $regex: escaped, $options: "i" };
       } else {
-        filter.tagCode = { $regex: `^${escaped}` };
+        filter.tagCode = { $regex: escaped, $options: "i" };
       }
     }
   }
 
   if (isActivated !== undefined) {
-    filter.isActivated = isActivated === "true";
+    filter.isActivated = isActivated === "true" || isActivated === true;
   }
 
   if (isActive !== undefined) {
-    filter.isActive = isActive === "true";
+    filter.isActive = isActive === "true" || isActive === true;
   }
 
   if (subscriptionType && subscriptionType !== "all") {
     filter.subscriptionType = subscriptionType;
   }
 
-  if (unused === "true") {
+  if (unused === "true" || unused === true) {
     const assignedTagIds = await getAssignedTagIdsFromActiveOrders();
     filter.owner = null;
     filter.isActivated = false;
@@ -77,7 +78,7 @@ const getAllTags = async (query = {}) => {
     }
   }
 
-  const skip = (parseInt(page) - 1) * parseInt(limit);
+  const skip = (parsedPage - 1) * parsedLimit;
 
   const [rawTags, total] = await Promise.all([
     Tag.find(filter)
@@ -92,7 +93,7 @@ const getAllTags = async (query = {}) => {
       })
       .sort({ createdAt: -1 })
       .skip(skip)
-      .limit(parseInt(limit))
+      .limit(parsedLimit)
       .lean(),
     Tag.countDocuments(filter),
   ]);
@@ -165,10 +166,10 @@ const getAllTags = async (query = {}) => {
 
   return {
     meta: {
-      page: parseInt(page),
-      limit: parseInt(limit),
+      page: parsedPage,
+      limit: parsedLimit,
       total,
-      totalPage: Math.ceil(total / limit),
+      totalPage: Math.ceil(total / parsedLimit),
     },
     data,
   };
