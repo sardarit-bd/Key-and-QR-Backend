@@ -55,6 +55,7 @@ const getAllTags = async (query = {}) => {
     filter.owner = null;
     filter.isActivated = false;
     filter.assignedOrderId = null;
+    filter.assignedGiftId = null;
     filter.isActive = true;
     filter._id = { $nin: assignedTagIds };
   }
@@ -65,11 +66,20 @@ const getAllTags = async (query = {}) => {
       filter.owner = null;
       filter.isActivated = false;
       filter.assignedOrderId = null;
+      filter.assignedGiftId = null;
       filter.isActive = true;
       filter._id = { $nin: assignedTagIds };
     } else if (status === "assigned") {
       filter.isActive = true;
-      filter.assignedOrderId = { $ne: null };
+      filter.$and = [
+        ...(filter.$and || []),
+        {
+          $or: [
+            { assignedOrderId: { $ne: null } },
+            { assignedGiftId: { $ne: null } },
+          ],
+        },
+      ];
     } else if (status === "activated") {
       filter.owner = { $ne: null };
       filter.isActive = true;

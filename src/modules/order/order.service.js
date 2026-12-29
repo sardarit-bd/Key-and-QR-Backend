@@ -1444,72 +1444,12 @@ const confirmPaymentAndAssignTag = async (
         requiredQty = order.quantity || 1;
       }
 
-      // ✅ 6. ATOMIC TAG ASSIGNMENT FOR SELF ITEMS ONLY (best-effort — payment confirmation never fails)
-      // Gift items are intentionally NOT auto-assigned at payment confirmation; they enter
-      // PendingQuote review and are assigned physical QR Tags only after Admin approval.
+      // ✅ 6. PHYSICAL QR TAG ASSIGNMENT IS MANUAL DURING ADMIN PACKING
+      // Neither self nor gift physical Keychain orders are auto-assigned a physical QR Tag at
+      // payment confirmation. Paid orders remain in "pending_assignment" / "pending" fulfillment
+      // so Admins manually select and assign the exact physical tag during packing via addTagToOrder.
       const assignedTags = [];
       const orderItems = Array.isArray(order.items) ? order.items : [];
-      const selfItems = orderItems.filter(
-        (item) => (item.purchaseType || order.purchaseType || "self") === "self"
-      );
-      const selfRequiredQty =
-        orderItems.length > 0
-          ? selfItems.reduce((sum, item) => sum + (item.quantity || 1), 0)
-          : order.purchaseType === "gift"
-            ? 0
-            : (order.quantity || 1);
-
-      if (selfRequiredQty > 0) {
-        try {
-          const tagOwner = order.user || null;
-          const found = await tagRepository.findAndAssignMultipleTags(
-            selfRequiredQty,
-            tagOwner,
-            orderId,
-            session,
-            null,
-          );
-
-          if (found && found.length > 0) {
-            assignedTags.push(...found);
-
-            // Update ONLY self order items with assigned tags
-            if (selfItems.length > 0) {
-              let tagIndex = 0;
-              for (const item of selfItems) {
-                const itemTagCount = item.quantity || 1;
-                const itemTags = found.slice(
-                  tagIndex,
-                  tagIndex + itemTagCount,
-                );
-                if (itemTags.length > 0) {
-                  await Order.updateOne(
-                    { _id: orderId, "items._id": item._id },
-                    { $set: { "items.$.assignedTags": itemTags } },
-                    { session },
-                  );
-                }
-                tagIndex += itemTagCount;
-              }
-            }
-
-            // If purchaser has an active subscription/premium status AND owns the assigned tags
-            // (i.e. personal order, not an unclaimed gift tag), elevate newly assigned tags
-            if (tagOwner && order.user && assignedTags.length > 0) {
-              const buyerUser = await User.findById(order.user).session(session).lean();
-              if (buyerUser?.isPremium || buyerUser?.subscriptionTier === "subscriber") {
-                await Tag.updateMany(
-                  { _id: { $in: assignedTags } },
-                  { subscriptionType: "subscriber" },
-                  { session },
-                );
-              }
-            }
-          }
-        } catch (tagError) {
-          logger.error(`⚠️ Tag assignment error for order ${orderId}: ${tagError.message}`);
-        }
-      }
 
       const tagAssignmentStatus = buildTagAssignmentStatus(
         assignedTags.length,
