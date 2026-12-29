@@ -1734,7 +1734,35 @@ const confirmPaymentAndAssignTag = async (
         }
 
         // 2. Admin New Order Alert email (idempotent)
-        const adminRecipient = env.adminEmail || env.emailUser || null;
+        // Resolve active, non-suspended Admin account emails from DB (deterministic order),
+        // falling back to env.adminEmail || env.emailUser only when no active Admin email exists.
+        let adminRecipient = null;
+        try {
+          const activeAdmins = await User.find({
+            role: "admin",
+            isDeleted: { $ne: true },
+            isSuspended: { $ne: true },
+            email: { $exists: true, $ne: "" },
+          })
+            .select("email")
+            .sort({ createdAt: 1 })
+            .lean();
+          const adminEmails = Array.from(
+            new Set(
+              (activeAdmins || [])
+                .map((a) => (typeof a?.email === "string" ? a.email.trim().toLowerCase() : ""))
+                .filter(Boolean)
+            )
+          );
+          if (adminEmails.length > 0) {
+            adminRecipient = adminEmails.join(", ");
+          }
+        } catch (lookupErr) {
+          logger.warn(`⚠️ Failed to resolve active admin emails from DB: ${lookupErr.message}`);
+        }
+        if (!adminRecipient) {
+          adminRecipient = env.adminEmail || env.emailUser || null;
+        }
         if (adminRecipient) {
           const claimedAdminEmail = await Order.findOneAndUpdate(
             { _id: orderId, "emailsSent.adminNewOrderAlert": { $ne: true } },

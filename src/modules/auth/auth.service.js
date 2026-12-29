@@ -948,6 +948,12 @@ const updateProfile = async (userId, updateData, authUser = null) => {
         throw new AppError(httpStatus.CONFLICT, "Email is already in use by another account");
       }
       payload.email = newEmail;
+      // Security: new email must never inherit verification or OTP state from the old email
+      payload.isEmailVerified = false;
+      payload.emailVerificationOtpHash = null;
+      payload.emailVerificationOtpExpires = null;
+      payload.emailVerificationOtpAttempts = 0;
+      payload.emailVerificationLastSentAt = null;
     } else {
       delete payload.email;
     }
@@ -1107,7 +1113,6 @@ const sendEmailVerificationOtp = async (user) => {
     emailVerificationOtpHash: otpHash,
     emailVerificationOtpExpires: expiresAt,
     emailVerificationOtpAttempts: 0,
-    emailVerificationLastSentAt: now,
   });
 
   const emailResult = await sendEmail({
@@ -1123,6 +1128,10 @@ const sendEmailVerificationOtp = async (user) => {
 
   const delivered = !emailResult?.simulated;
   if (delivered) {
+    // Only record resend cooldown timestamp after SMTP actually accepts the email
+    await User.findByIdAndUpdate(user._id, {
+      emailVerificationLastSentAt: now,
+    });
     logger.info(`Email verification OTP accepted by SMTP for user ${user._id}`);
   } else {
     logger.warn(`Email verification OTP was simulated (SMTP not configured) for user ${user._id}`);
@@ -1268,8 +1277,12 @@ const resendEmailVerificationOtp = async ({ userId = null, email = null }) => {
     }
   }
 
-  await sendEmailVerificationOtp(user);
-  return { sent: true, alreadyVerified: false };
+  const otpResult = await sendEmailVerificationOtp(user);
+  return {
+    sent: Boolean(otpResult?.sent),
+    simulated: Boolean(otpResult?.simulated),
+    alreadyVerified: false,
+  };
 };
 
 // ===============================
