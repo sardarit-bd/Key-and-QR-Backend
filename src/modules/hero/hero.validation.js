@@ -1,4 +1,12 @@
 import Joi from "joi";
+import { ALLOWED_OBJECT_POSITIONS } from "./hero.model.js";
+
+const hexColorSchema = Joi.string()
+  .trim()
+  .pattern(/^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/)
+  .messages({
+    "string.pattern.base": "Color must be a valid hex value (#RRGGBB or #RRGGBBAA)",
+  });
 
 // ---------------------------------------------------------------------------
 // Hero Section CMS validation
@@ -13,6 +21,107 @@ const hrefSchema = Joi.string()
     "string.pattern.base": "CTA link must be an internal route (e.g. /shop) or a valid http(s) URL",
     "string.max": "CTA link cannot exceed 500 characters",
   });
+
+const mediaUrlSchema = Joi.string()
+  .max(1000)
+  .allow("")
+  .pattern(/^(\/|https?:\/\/)/)
+  .messages({
+    "string.pattern.base": "Media URL must be a relative path (e.g. /hero/...) or a valid http(s) URL",
+    "string.max": "Media URL cannot exceed 1000 characters",
+  });
+
+const mediaAssetValidation = Joi.object({
+  url: mediaUrlSchema.optional(),
+  publicId: Joi.string().max(500).allow("").optional(),
+  posterUrl: mediaUrlSchema.optional(),
+  alt: Joi.string().max(300).allow("").optional(),
+  objectFit: Joi.string().valid("cover", "contain").optional(),
+  objectPosition: Joi.string().valid(...ALLOWED_OBJECT_POSITIONS).optional(),
+});
+
+const typographyValidation = Joi.object({
+  fontFamily: Joi.string().valid("inter", "playfair", "cormorant").optional(),
+  headline: Joi.object({
+    sizeDesktop: Joi.string().valid("md", "lg", "xl", "2xl").optional(),
+    sizeMobile: Joi.string().valid("sm", "md", "lg", "xl").optional(),
+    weight: Joi.string().valid("normal", "medium", "semibold", "bold").optional(),
+    lineHeight: Joi.string().valid("tight", "snug", "normal", "relaxed").optional(),
+    letterSpacing: Joi.string().valid("tight", "normal", "wide").optional(),
+    transform: Joi.string().valid("none", "uppercase", "capitalize").optional(),
+  }).optional(),
+  description: Joi.object({
+    sizeDesktop: Joi.string().valid("sm", "md", "lg").optional(),
+    sizeMobile: Joi.string().valid("xs", "sm", "md").optional(),
+    lineHeight: Joi.string().valid("normal", "relaxed", "loose").optional(),
+  }).optional(),
+  eyebrow: Joi.object({
+    size: Joi.string().valid("xs", "sm").optional(),
+    letterSpacing: Joi.string().valid("normal", "wide", "widest").optional(),
+    transform: Joi.string().valid("none", "uppercase", "capitalize").optional(),
+  }).optional(),
+});
+
+const colorsValidation = Joi.object({
+  sectionBg: hexColorSchema.optional(),
+  eyebrow: hexColorSchema.optional(),
+  headline: hexColorSchema.optional(),
+  description: hexColorSchema.optional(),
+  featureTitle: hexColorSchema.optional(),
+  featureIcon: hexColorSchema.optional(),
+});
+
+const buttonStyleValidation = Joi.object({
+  bg: hexColorSchema.allow("").optional(),
+  text: hexColorSchema.allow("").optional(),
+  border: hexColorSchema.allow("").optional(),
+  hoverBg: hexColorSchema.allow("").optional(),
+  hoverText: hexColorSchema.allow("").optional(),
+});
+
+const buttonsValidation = Joi.object({
+  primary: buttonStyleValidation.optional(),
+  secondary: buttonStyleValidation.optional(),
+  size: Joi.string().valid("sm", "md", "lg").optional(),
+  radius: Joi.string().valid("none", "sm", "md", "lg", "full").optional(),
+  gap: Joi.number().min(0).max(48).optional(),
+});
+
+const spacingValidation = Joi.object({
+  minHeightDesktop: Joi.number().min(40).max(100).optional(),
+  minHeightMobile: Joi.number().min(40).max(100).optional(),
+  contentMaxWidth: Joi.number().min(320).max(1200).optional(),
+  paddingYDesktop: Joi.number().min(16).max(200).optional(),
+  paddingYMobile: Joi.number().min(16).max(160).optional(),
+  contentGap: Joi.number().min(8).max(64).optional(),
+});
+
+const animationValidation = Joi.object({
+  enabled: Joi.boolean().optional(),
+  preset: Joi.string().valid("none", "fade", "slideUp", "zoom").optional(),
+  durationMs: Joi.number().min(100).max(1500).optional(),
+  staggerMs: Joi.number().min(0).max(300).optional(),
+});
+
+const overlayValidation = Joi.object({
+  enabled: Joi.boolean().optional(),
+  opacity: Joi.number().min(0).max(1).optional().messages({
+    "number.min": "Overlay opacity must be between 0 and 1",
+    "number.max": "Overlay opacity must be between 0 and 1",
+  }),
+  color: Joi.string().max(50).allow("").optional(),
+});
+
+const layoutValidation = Joi.object({
+  textAlign: Joi.string().valid("left", "center", "right").optional(),
+  verticalAlign: Joi.string().valid("top", "center", "bottom").optional(),
+});
+
+const visibilityValidation = Joi.object({
+  showEyebrow: Joi.boolean().optional(),
+  showSecondaryCta: Joi.boolean().optional(),
+  showFeatures: Joi.boolean().optional(),
+});
 
 const heroImageValidation = Joi.object({
   url: Joi.string().max(500).allow("").messages({
@@ -69,7 +178,19 @@ export const updateHeroValidation = Joi.object({
     href: hrefSchema,
   }).default(),
 
-  heroImage: heroImageValidation.default(),
+  heroImage: heroImageValidation.optional(),
+
+  mediaType: Joi.string().valid("image", "video").optional(),
+  desktopMedia: mediaAssetValidation.optional(),
+  mobileMedia: mediaAssetValidation.optional(),
+  overlay: overlayValidation.optional(),
+  layout: layoutValidation.optional(),
+  visibility: visibilityValidation.optional(),
+  typography: typographyValidation.optional(),
+  colors: colorsValidation.optional(),
+  buttons: buttonsValidation.optional(),
+  spacing: spacingValidation.optional(),
+  animation: animationValidation.optional(),
 
   features: Joi.array().items(featureValidation).max(10).messages({
     "array.max": "A maximum of 10 features is allowed",
@@ -87,12 +208,53 @@ export const updateHeroValidation = Joi.object({
 });
 
 export const updateShopHeroValidation = Joi.object({
-  imageUrl: Joi.string().max(500).allow("").messages({
-    "string.max": "Image URL cannot exceed 500 characters",
+  imageUrl: mediaUrlSchema.optional(),
+  publicId: Joi.string().max(500).allow("").optional(),
+  mediaType: Joi.string().valid("image", "video").optional(),
+  desktopMedia: mediaAssetValidation.optional(),
+  mobileMedia: mediaAssetValidation.optional(),
+  videoUrl: mediaUrlSchema.optional(),
+  posterUrl: mediaUrlSchema.optional(),
+  headline: Joi.string().max(200).allow("").optional(),
+  description: Joi.string().max(1000).allow("").optional(),
+  cta: Joi.object({
+    enabled: Joi.boolean().optional(),
+    label: Joi.string().max(100).allow("").optional(),
+    href: hrefSchema.optional(),
+  }).optional(),
+  overlay: overlayValidation.optional(),
+  contentAlign: Joi.string().valid("left", "center", "right").optional(),
+  verticalAlign: Joi.string().valid("top", "center", "bottom").optional(),
+});
+
+const howItWorksStepValidation = Joi.object({
+  title: Joi.string().trim().min(1).max(120).required().messages({
+    "string.empty": "Step title is required",
+    "string.max": "Step title cannot exceed 120 characters",
+    "any.required": "Step title is required",
   }),
-  publicId: Joi.string().max(500).allow("").messages({
-    "string.max": "Image public ID cannot exceed 500 characters",
-  }),
+  description: Joi.string().max(500).allow("").default(""),
+  icon: Joi.string().max(100).allow("").default("Sparkles"),
+  imageUrl: mediaUrlSchema.default(""),
+  order: Joi.number().integer().min(0).default(0),
+  enabled: Joi.boolean().default(true),
+});
+
+export const updateHowItWorksValidation = Joi.object({
+  enabled: Joi.boolean().optional(),
+  mode: Joi.string().valid("steps", "video").optional(),
+  heading: Joi.string().max(200).allow("").optional(),
+  subheading: Joi.string().max(500).allow("").optional(),
+  steps: Joi.array().items(howItWorksStepValidation).min(1).max(8).optional(),
+  video: Joi.object({
+    url: mediaUrlSchema.optional(),
+    publicId: Joi.string().max(500).allow("").optional(),
+    posterUrl: mediaUrlSchema.optional(),
+    autoplay: Joi.boolean().optional(),
+    muted: Joi.boolean().optional(),
+    loop: Joi.boolean().optional(),
+    controls: Joi.boolean().optional(),
+  }).optional(),
 });
 
 const bannerMessageValidation = Joi.object({

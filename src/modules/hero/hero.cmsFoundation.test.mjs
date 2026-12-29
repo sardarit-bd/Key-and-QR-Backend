@@ -1,0 +1,522 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import Hero, { DEFAULT_HOW_IT_WORKS_STEPS } from "./hero.model.js";
+import heroRepository from "./hero.repository.js";
+import {
+  updateHeroValidation,
+  updateShopHeroValidation,
+  updateHowItWorksValidation,
+} from "./hero.validation.js";
+import { generateHeroUploadSignature } from "./heroUpload.controller.js";
+import cloudinary from "../../config/cloudinary.js";
+import env from "../../config/env.js";
+
+const withPatched = async (patches, fn) => {
+  const originals = [];
+  for (const [obj, key, impl] of patches) {
+    originals.push([obj, key, obj[key]]);
+    obj[key] = impl;
+  }
+  try {
+    return await fn();
+  } finally {
+    for (const [obj, key, orig] of originals.reverse()) {
+      obj[key] = orig;
+    }
+  }
+};
+
+test("Validation: Hero accepts new mediaType, desktop/mobile media, overlay, layout, and visibility", () => {
+  const { error, value } = updateHeroValidation.validate({
+    title: "Carry inspiration",
+    mediaType: "video",
+    desktopMedia: { url: "https://res.cloudinary.com/demo/video/upload/hero.mp4", posterUrl: "/hero/poster.jpg" },
+    mobileMedia: { url: "https://res.cloudinary.com/demo/video/upload/hero-mobile.mp4" },
+    overlay: { enabled: true, opacity: 0.7, color: "#FAF9F7" },
+    layout: { textAlign: "center", verticalAlign: "bottom" },
+    visibility: { showEyebrow: false, showSecondaryCta: true, showFeatures: true },
+  });
+  assert.equal(error, undefined);
+  assert.equal(value.mediaType, "video");
+  assert.equal(value.overlay.opacity, 0.7);
+});
+
+test("Validation: Rejects invalid Hero mediaType, overlay opacity > 1, and malformed URL", () => {
+  assert.ok(updateHeroValidation.validate({ mediaType: "audio" }).error);
+  assert.ok(updateHeroValidation.validate({ overlay: { opacity: 1.5 } }).error);
+  assert.ok(updateHeroValidation.validate({ desktopMedia: { url: "javascript:alert(1)" } }).error);
+});
+
+test("Validation: How It Works accepts steps mode & video mode and rejects invalid mode", () => {
+  const stepsRes = updateHowItWorksValidation.validate({
+    enabled: true,
+    mode: "steps",
+    heading: "How It Works",
+    steps: [{ title: "Scan", description: "Scan tag", icon: "ScanLine", order: 1, enabled: true }],
+  });
+  assert.equal(stepsRes.error, undefined);
+
+  const videoRes = updateHowItWorksValidation.validate({
+    enabled: true,
+    mode: "video",
+    video: { url: "https://res.cloudinary.com/demo/video/upload/demo.mp4", posterUrl: "/poster.jpg" },
+  });
+  assert.equal(videoRes.error, undefined);
+
+  const badRes = updateHowItWorksValidation.validate({ mode: "carousel" });
+  assert.ok(badRes.error);
+});
+
+test("Validation: Shop Banner accepts partial updates and rejects invalid alignment", () => {
+  const ok = updateShopHeroValidation.validate({
+    headline: "Spring Collection",
+    cta: { enabled: true, label: "Explore", href: "/shop" },
+    overlay: { enabled: true, opacity: 0.5 },
+    contentAlign: "center",
+  });
+  assert.equal(ok.error, undefined);
+
+  const bad = updateShopHeroValidation.validate({ contentAlign: "diagonal" });
+  assert.ok(bad.error);
+});
+
+test("Repository: Legacy Hero doc returns default How It Works 4 steps and Shop Banner defaults", async () => {
+  const legacyHeroDoc = {
+    _id: "hero-1",
+    key: "homepage-hero",
+    title: "Legacy Title",
+    heroImage: { url: "/hero/hero-bg.png", publicId: "", alt: "" },
+    shopHero: { imageUrl: "https://cdn.example.com/shop.png", publicId: "shop_1" },
+  };
+
+  await withPatched(
+    [[Hero, "findOne", () => ({ select: () => ({ populate: async () => legacyHeroDoc }), populate: async () => legacyHeroDoc })]],
+    async () => {
+      const hiw = await heroRepository.getHowItWorks();
+      assert.equal(hiw.mode, "steps");
+      assert.equal(hiw.steps.length, DEFAULT_HOW_IT_WORKS_STEPS.length);
+      assert.equal(hiw.steps[0].title, "Scan");
+
+      const shop = await heroRepository.getShopHero();
+      assert.equal(shop.imageUrl, "https://cdn.example.com/shop.png");
+      assert.equal(shop.mediaType, "image");
+    }
+  );
+});
+
+test("Repository: Updating How It Works preserves Hero & Shop Banner and partial Shop update preserves imageUrl", async () => {
+  const existingDoc = {
+    _id: "hero-1",
+    key: "homepage-hero",
+    title: "Original Hero",
+    shopHero: { imageUrl: "https://cdn.example.com/shop.png", publicId: "shop_1", headline: "" },
+    howItWorks: { mode: "steps", heading: "How It Works", steps: DEFAULT_HOW_IT_WORKS_STEPS, video: {} },
+  };
+  let lastUpdateDoc = null;
+
+  await withPatched(
+    [
+      [Hero, "findOne", () => ({ select: () => ({ populate: async () => existingDoc }), populate: async () => existingDoc })],
+      [
+        Hero,
+        "findByIdAndUpdate",
+        (_id, doc) => {
+          lastUpdateDoc = doc;
+          return { populate: async () => ({ ...existingDoc, ...doc }) };
+        },
+      ],
+    ],
+    async () => {
+      await heroRepository.updateHowItWorks({ mode: "video", video: { url: "https://cdn.example.com/v.mp4" } }, "admin-1");
+      assert.equal("title" in lastUpdateDoc, false);
+      assert.equal("shopHero" in lastUpdateDoc, false);
+      assert.equal(lastUpdateDoc.howItWorks.mode, "video");
+      assert.equal(lastUpdateDoc.howItWorks.video.url, "https://cdn.example.com/v.mp4");
+
+      await heroRepository.updateShopHero({ headline: "New Headline" }, "admin-1");
+      assert.equal(lastUpdateDoc.shopHero.imageUrl, "https://cdn.example.com/shop.png");
+      assert.equal(lastUpdateDoc.shopHero.headline, "New Headline");
+    }
+  );
+});
+
+test("Upload Signature: Rejects arbitrary client-supplied folder with 400", async () => {
+  await withPatched(
+    [
+      [env, "cloudinaryCloudName", "test-cloud"],
+      [env, "cloudinaryApiKey", "test-key"],
+      [env, "cloudinaryApiSecret", "super-secret-value"],
+    ],
+    async () => {
+      const req = { body: { folder: "../../evil-folder" } };
+      const res = { status: () => res, json: () => res };
+      let caughtErr = null;
+      await new Promise((resolve) => {
+        generateHeroUploadSignature(req, res, (err) => {
+          caughtErr = err;
+          resolve();
+        });
+      });
+      assert.ok(caughtErr);
+      assert.equal(caughtErr.statusCode, 400);
+    }
+  );
+});
+
+test("Upload Signature: Signs overwrite=false, unique_filename=true, allowed_formats, ignores client overrides, reports missing preset honestly, and never exposes apiSecret", async () => {
+  let signedParams = null;
+  let sentPayload = null;
+
+  await withPatched(
+    [
+      [env, "cloudinaryCloudName", "test-cloud"],
+      [env, "cloudinaryApiKey", "test-key"],
+      [env, "cloudinaryApiSecret", "super-secret-value"],
+      [env, "cloudinaryVideoUploadPreset", ""],
+      [
+        cloudinary.utils,
+        "api_sign_request",
+        (params) => {
+          signedParams = params;
+          return "mocked_signature_123";
+        },
+      ],
+    ],
+    async () => {
+      const req = {
+        body: {
+          folder: "hero/how-it-works",
+          allowed_formats: "exe,sh",
+          overwrite: true,
+          unique_filename: false,
+          resourceType: "raw",
+        },
+      };
+      const res = {
+        status(code) {
+          this.statusCode = code;
+          return this;
+        },
+        json(body) {
+          sentPayload = body;
+          return this;
+        },
+      };
+
+      await new Promise((resolve, reject) => {
+        generateHeroUploadSignature(req, res, (err) => (err ? reject(err) : resolve()));
+        setImmediate(resolve);
+      });
+
+      assert.equal(sentPayload.success, true);
+      assert.equal(sentPayload.data.signature, "mocked_signature_123");
+      assert.equal(sentPayload.data.folder, "hero/how-it-works");
+      assert.equal(sentPayload.data.resourceType, "video");
+      assert.deepEqual(sentPayload.data.allowedFormats, ["mp4", "webm"]);
+      assert.equal(sentPayload.data.overwrite, false);
+      assert.equal(sentPayload.data.uniqueFilename, true);
+      assert.equal(sentPayload.data.uploadPreset, null);
+      assert.equal(sentPayload.data.serverSizeEnforcement, false);
+      assert.equal("apiSecret" in sentPayload.data, false);
+      assert.equal(JSON.stringify(sentPayload).includes("super-secret-value"), false);
+
+      assert.equal(signedParams.folder, "hero/how-it-works");
+      assert.equal(signedParams.allowed_formats, "mp4,webm");
+      assert.equal(signedParams.overwrite, "false");
+      assert.equal(signedParams.unique_filename, "true");
+      assert.equal("upload_preset" in signedParams, false);
+    }
+  );
+});
+
+test("Upload Signature: Includes configured CLOUDINARY_VIDEO_UPLOAD_PRESET in signed params and reports serverSizeEnforcement=true", async () => {
+  let signedParams = null;
+  let sentPayload = null;
+
+  await withPatched(
+    [
+      [env, "cloudinaryCloudName", "test-cloud"],
+      [env, "cloudinaryApiKey", "test-key"],
+      [env, "cloudinaryApiSecret", "super-secret-value"],
+      [env, "cloudinaryVideoUploadPreset", "myinspiretag_hero_videos_signed"],
+      [
+        cloudinary.utils,
+        "api_sign_request",
+        (params) => {
+          signedParams = params;
+          return "mocked_preset_sig";
+        },
+      ],
+    ],
+    async () => {
+      const req = { body: {} };
+      const res = {
+        status() {
+          return this;
+        },
+        json(body) {
+          sentPayload = body;
+          return this;
+        },
+      };
+
+      await new Promise((resolve, reject) => {
+        generateHeroUploadSignature(req, res, (err) => (err ? reject(err) : resolve()));
+        setImmediate(resolve);
+      });
+
+      assert.equal(signedParams.upload_preset, "myinspiretag_hero_videos_signed");
+      assert.equal(sentPayload.data.uploadPreset, "myinspiretag_hero_videos_signed");
+      assert.equal(sentPayload.data.serverSizeEnforcement, true);
+    }
+  );
+});
+
+test("Upload Signature: Returns 503 error when Cloudinary credentials are missing", async () => {
+  await withPatched(
+    [
+      [env, "cloudinaryCloudName", ""],
+      [env, "cloudinaryApiKey", ""],
+      [env, "cloudinaryApiSecret", ""],
+    ],
+    async () => {
+      const req = { body: {} };
+      const res = { status: () => res, json: () => res };
+      let caughtErr = null;
+      await new Promise((resolve) => {
+        generateHeroUploadSignature(req, res, (err) => {
+          caughtErr = err;
+          resolve();
+        });
+      });
+      assert.ok(caughtErr);
+      assert.equal(caughtErr.statusCode, 503);
+    }
+  );
+});
+
+
+// ============================================================================
+// Phase C1 Visual CMS Schema & Validation Tests
+// ============================================================================
+
+test("Phase C1 Validation: Accepts valid typography, colors, buttons, spacing, animation, and media focal-point", () => {
+  const { error } = updateHeroValidation.validate({
+    typography: {
+      fontFamily: "playfair",
+      headline: { sizeDesktop: "2xl", sizeMobile: "lg", weight: "bold", lineHeight: "tight", letterSpacing: "normal", transform: "capitalize" },
+      description: { sizeDesktop: "lg", sizeMobile: "sm", lineHeight: "relaxed" },
+      eyebrow: { size: "sm", letterSpacing: "wide", transform: "uppercase" },
+    },
+    colors: {
+      sectionBg: "#FAF9F7",
+      eyebrow: "#C8A06B",
+      headline: "#111827",
+      description: "#4B5563",
+      featureTitle: "#111827",
+      featureIcon: "#000000FF",
+    },
+    buttons: {
+      primary: { bg: "#111827", text: "#FFFFFF", border: "#111827", hoverBg: "#1F2937", hoverText: "#FFFFFF" },
+      secondary: { bg: "#FFFFFF00", text: "#1F2937", border: "#D1D5DB" },
+      size: "lg",
+      radius: "full",
+      gap: 20,
+    },
+    spacing: {
+      minHeightDesktop: 85,
+      minHeightMobile: 75,
+      contentMaxWidth: 800,
+      paddingYDesktop: 100,
+      paddingYMobile: 64,
+      contentGap: 24,
+    },
+    animation: {
+      enabled: true,
+      preset: "fade",
+      durationMs: 500,
+      staggerMs: 100,
+    },
+    desktopMedia: {
+      objectFit: "cover",
+      objectPosition: "75% center",
+    },
+  });
+  assert.equal(error, undefined);
+});
+
+test("Phase C1 Validation: Rejects invalid font, non-hex color, out-of-bounds animation/spacing, and arbitrary objectPosition", () => {
+  assert.ok(updateHeroValidation.validate({ typography: { fontFamily: "comic-sans" } }).error);
+  assert.ok(updateHeroValidation.validate({ colors: { headline: "rgb(0,0,0)" } }).error);
+  assert.ok(updateHeroValidation.validate({ buttons: { size: "xl" } }).error);
+  assert.ok(updateHeroValidation.validate({ spacing: { minHeightDesktop: 150 } }).error);
+  assert.ok(updateHeroValidation.validate({ animation: { preset: "spin" } }).error);
+  assert.ok(updateHeroValidation.validate({ animation: { durationMs: 5000 } }).error);
+  assert.ok(updateHeroValidation.validate({ desktopMedia: { objectFit: "fill" } }).error);
+  assert.ok(updateHeroValidation.validate({ desktopMedia: { objectPosition: "123px 456px" } }).error);
+});
+
+test("Phase C1 Repository: Partial update preserves nested typography & buttons fields", async () => {
+  const existingDoc = {
+    _id: "hero-1",
+    key: "homepage-hero",
+    typography: {
+      fontFamily: "playfair",
+      headline: { sizeDesktop: "2xl", weight: "bold" },
+    },
+    buttons: {
+      size: "lg",
+      primary: { bg: "#111827", text: "#FFFFFF" },
+    },
+  };
+  let capturedDoc = null;
+
+  await withPatched(
+    [
+      [Hero, "findOne", async () => existingDoc],
+      [
+        Hero,
+        "findByIdAndUpdate",
+        (_id, doc) => {
+          capturedDoc = doc;
+          return { populate: async () => ({ ...existingDoc, ...doc }) };
+        },
+      ],
+    ],
+    async () => {
+      await heroRepository.updateHero(
+        {
+          typography: { headline: { weight: "semibold" } },
+          buttons: { primary: { bg: "#000000" } },
+        },
+        "admin-1"
+      );
+
+      assert.equal(capturedDoc.typography.fontFamily, "playfair");
+      assert.equal(capturedDoc.typography.headline.sizeDesktop, "2xl");
+      assert.equal(capturedDoc.typography.headline.weight, "semibold");
+      assert.equal(capturedDoc.buttons.size, "lg");
+      assert.equal(capturedDoc.buttons.primary.bg, "#000000");
+      assert.equal(capturedDoc.buttons.primary.text, "#FFFFFF");
+    }
+  );
+});
+
+
+// ============================================================================
+// Phase C3 Draft, Publish, Reset & Optimistic Concurrency Tests
+// ============================================================================
+
+test("Phase C3: Saving draft does NOT overwrite published top-level fields and rejects stale version with 409", async () => {
+  const existingDoc = {
+    _id: "hero-1",
+    key: "homepage-hero",
+    title: "Live Published Title",
+    draft: null,
+    hasUnpublishedChanges: false,
+    version: 3,
+  };
+  let capturedUpdate = null;
+
+  await withPatched(
+    [
+      [Hero, "findOne", () => ({ select: () => ({ populate: async () => existingDoc }), populate: async () => existingDoc })],
+      [
+        Hero,
+        "findOneAndUpdate",
+        (_q, update) => {
+          capturedUpdate = update;
+          return { populate: async () => ({ ...existingDoc, ...update.$set, version: 4 }) };
+        },
+      ],
+    ],
+    async () => {
+      // Stale version rejected with 409
+      await assert.rejects(
+        () => heroRepository.saveHeroDraft({ title: "Draft Title" }, "admin-1", 2),
+        (err) => err.statusCode === 409
+      );
+
+      // Valid version saves draft without touching published title
+      const res = await heroRepository.saveHeroDraft({ title: "Draft Title" }, "admin-1", 3);
+      assert.equal("title" in capturedUpdate.$set, false);
+      assert.equal(capturedUpdate.$set.draft.title, "Draft Title");
+      assert.equal(capturedUpdate.$set.hasUnpublishedChanges, true);
+      assert.equal(res.published.title, "Live Published Title");
+      assert.equal(res.draft.title, "Draft Title");
+    }
+  );
+});
+
+test("Phase C3: Publishing promotes draft to published, clears draft, and sets publishedAt", async () => {
+  const existingDoc = {
+    _id: "hero-1",
+    key: "homepage-hero",
+    title: "Old Live Title",
+    draft: { title: "New Draft Title" },
+    hasUnpublishedChanges: true,
+    version: 4,
+  };
+  let capturedUpdate = null;
+
+  await withPatched(
+    [
+      [Hero, "findOne", () => ({ select: () => ({ populate: async () => existingDoc }), populate: async () => existingDoc })],
+      [
+        Hero,
+        "findOneAndUpdate",
+        (_q, update) => {
+          capturedUpdate = update;
+          return { populate: async () => ({ ...existingDoc, ...update.$set, version: 5 }) };
+        },
+      ],
+    ],
+    async () => {
+      const res = await heroRepository.publishHeroDraft("admin-1");
+      assert.equal(capturedUpdate.$set.title, "New Draft Title");
+      assert.equal(capturedUpdate.$set.draft, null);
+      assert.equal(capturedUpdate.$set.hasUnpublishedChanges, false);
+      assert.ok(capturedUpdate.$set.publishedAt instanceof Date);
+      assert.equal(res.published.title, "New Draft Title");
+      assert.equal(res.hasUnpublishedChanges, false);
+    }
+  );
+});
+
+test("Phase C3: Reset Draft restores published without modifying live; Reset Defaults writes defaults to draft only", async () => {
+  const existingDoc = {
+    _id: "hero-1",
+    key: "homepage-hero",
+    title: "Live Published Title",
+    draft: { title: "Modified Draft" },
+    hasUnpublishedChanges: true,
+    version: 5,
+  };
+  let lastUpdate = null;
+
+  await withPatched(
+    [
+      [Hero, "findOne", () => ({ select: () => ({ populate: async () => existingDoc }), populate: async () => existingDoc })],
+      [
+        Hero,
+        "findOneAndUpdate",
+        (_q, update) => {
+          lastUpdate = update;
+          return { populate: async () => ({ ...existingDoc, ...update.$set, version: 6 }) };
+        },
+      ],
+    ],
+    async () => {
+      const resetRes = await heroRepository.resetHeroDraftToPublished("admin-1");
+      assert.equal(lastUpdate.$set.draft, null);
+      assert.equal(lastUpdate.$set.hasUnpublishedChanges, false);
+      assert.equal(resetRes.draft.title, "Live Published Title");
+
+      const defaultsRes = await heroRepository.resetHeroDraftToSystemDefaults("admin-1");
+      assert.equal("title" in lastUpdate.$set, false);
+      assert.equal(lastUpdate.$set.hasUnpublishedChanges, true);
+      assert.equal(defaultsRes.published.title, "Live Published Title");
+      assert.equal(defaultsRes.draft.title, "Carry inspiration. Share what matters.");
+    }
+  );
+});
