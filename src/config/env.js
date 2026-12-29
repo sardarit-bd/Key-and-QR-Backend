@@ -74,6 +74,7 @@ const env = {
   cloudinaryCloudName: getEnv("CLOUDINARY_CLOUD_NAME"),
   cloudinaryApiKey: getEnv("CLOUDINARY_API_KEY"),
   cloudinaryApiSecret: getEnv("CLOUDINARY_API_SECRET"),
+  cloudinaryVideoUploadPreset: getEnv("CLOUDINARY_VIDEO_UPLOAD_PRESET") || "",
 
   // Stripe
   stripeSecretKey: getEnv("STRIPE_SECRET_KEY"),

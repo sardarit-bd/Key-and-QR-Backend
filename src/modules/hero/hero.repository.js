@@ -1,18 +1,275 @@
-import Hero from "./hero.model.js";
+import Hero, { DEFAULT_HOW_IT_WORKS_STEPS } from "./hero.model.js";
 import { normalizeReturnPolicy } from "./returnPolicy.defaults.js";
 
 const HERO_KEY = "homepage-hero";
+
+const toPlain = (val) => (val && typeof val.toObject === "function" ? val.toObject() : val || {});
+
+const DEFAULT_HOW_IT_WORKS = {
+  enabled: true,
+  mode: "steps",
+  heading: "How It Works",
+  subheading: "Four simple steps to daily inspiration.",
+  steps: DEFAULT_HOW_IT_WORKS_STEPS,
+  video: {
+    url: "",
+    publicId: "",
+    posterUrl: "",
+    autoplay: false,
+    muted: true,
+    loop: true,
+    controls: true,
+  },
+};
 
 /**
  * Get the singleton hero document, creating it (with defaults) on first access.
  * The DB is the source of truth; defaults only seed the very first document.
  */
+const HERO_CONFIG_FIELDS = [
+  "eyebrow",
+  "title",
+  "description",
+  "primaryCta",
+  "secondaryCta",
+  "heroImage",
+  "mediaType",
+  "desktopMedia",
+  "mobileMedia",
+  "overlay",
+  "layout",
+  "visibility",
+  "typography",
+  "colors",
+  "buttons",
+  "spacing",
+  "animation",
+  "features",
+  "enabled",
+];
+
+const extractHeroSnapshot = (doc) => {
+  const plain = toPlain(doc);
+  const snap = {};
+  for (const key of HERO_CONFIG_FIELDS) {
+    if (plain[key] !== undefined) {
+      snap[key] = plain[key];
+    }
+  }
+  return snap;
+};
+
+const mergeHeroConfig = (base, patch) => {
+  const merged = { ...toPlain(base), ...patch };
+  const nestedKeys = [
+    "primaryCta",
+    "secondaryCta",
+    "heroImage",
+    "desktopMedia",
+    "mobileMedia",
+    "overlay",
+    "layout",
+    "visibility",
+    "colors",
+    "spacing",
+    "animation",
+  ];
+  for (const k of nestedKeys) {
+    if (patch[k] && typeof patch[k] === "object") {
+      merged[k] = { ...toPlain(base?.[k]), ...patch[k] };
+    }
+  }
+  if (patch.typography && typeof patch.typography === "object") {
+    const prevTypo = toPlain(base?.typography);
+    merged.typography = {
+      ...prevTypo,
+      ...patch.typography,
+      ...(patch.typography.headline
+        ? { headline: { ...toPlain(prevTypo.headline), ...patch.typography.headline } }
+        : {}),
+      ...(patch.typography.description
+        ? { description: { ...toPlain(prevTypo.description), ...patch.typography.description } }
+        : {}),
+      ...(patch.typography.eyebrow
+        ? { eyebrow: { ...toPlain(prevTypo.eyebrow), ...patch.typography.eyebrow } }
+        : {}),
+    };
+  }
+  if (patch.buttons && typeof patch.buttons === "object") {
+    const prevBtns = toPlain(base?.buttons);
+    merged.buttons = {
+      ...prevBtns,
+      ...patch.buttons,
+      ...(patch.buttons.primary
+        ? { primary: { ...toPlain(prevBtns.primary), ...patch.buttons.primary } }
+        : {}),
+      ...(patch.buttons.secondary
+        ? { secondary: { ...toPlain(prevBtns.secondary), ...patch.buttons.secondary } }
+        : {}),
+    };
+  }
+  return merged;
+};
+
 const getHero = async () => {
+  let hero = await Hero.findOne({ key: HERO_KEY }).select("-draft").populate("updatedBy", "name email");
+  if (!hero) {
+    hero = await Hero.create({ key: HERO_KEY });
+  }
+  return hero;
+};
+
+const getHeroFull = async () => {
   let hero = await Hero.findOne({ key: HERO_KEY }).populate("updatedBy", "name email");
   if (!hero) {
     hero = await Hero.create({ key: HERO_KEY });
   }
   return hero;
+};
+
+const getHeroDraft = async () => {
+  const hero = await getHeroFull();
+  const published = extractHeroSnapshot(hero);
+  const draft = hero.draft && typeof hero.draft === "object" ? { ...published, ...hero.draft } : published;
+  return {
+    draft,
+    published,
+    hasUnpublishedChanges: Boolean(hero.hasUnpublishedChanges && hero.draft),
+    draftUpdatedAt: hero.draftUpdatedAt || null,
+    publishedAt: hero.publishedAt || hero.updatedAt || null,
+    version: hero.version || 1,
+  };
+};
+
+const saveHeroDraft = async (payload, userId, expectedVersion = null) => {
+  const existing = await getHeroFull();
+  const currentVersion = existing.version || 1;
+  if (expectedVersion !== null && expectedVersion !== undefined && Number(expectedVersion) !== currentVersion) {
+    const err = new Error("Draft has been modified by another session. Please reload.");
+    err.statusCode = 409;
+    throw err;
+  }
+
+  const base = existing.draft && typeof existing.draft === "object"
+    ? { ...extractHeroSnapshot(existing), ...existing.draft }
+    : extractHeroSnapshot(existing);
+  const nextDraft = mergeHeroConfig(base, payload);
+  const now = new Date();
+
+  const updated = await Hero.findOneAndUpdate(
+    { _id: existing._id },
+    {
+      $set: {
+        draft: nextDraft,
+        hasUnpublishedChanges: true,
+        draftUpdatedAt: now,
+        updatedBy: userId,
+      },
+      $inc: { version: 1 },
+    },
+    { returnDocument: "after", runValidators: true }
+  ).populate("updatedBy", "name email");
+
+  return {
+    draft: updated?.draft || nextDraft,
+    published: extractHeroSnapshot(updated || existing),
+    hasUnpublishedChanges: true,
+    draftUpdatedAt: updated?.draftUpdatedAt || now,
+    publishedAt: updated?.publishedAt || existing.publishedAt || null,
+    version: updated?.version || currentVersion + 1,
+  };
+};
+
+const publishHeroDraft = async (userId) => {
+  const existing = await getHeroFull();
+  const publishedBase = extractHeroSnapshot(existing);
+  const toPublish =
+    existing.draft && typeof existing.draft === "object"
+      ? mergeHeroConfig(publishedBase, existing.draft)
+      : publishedBase;
+  const now = new Date();
+
+  const updated = await Hero.findOneAndUpdate(
+    { _id: existing._id },
+    {
+      $set: {
+        ...toPublish,
+        draft: null,
+        hasUnpublishedChanges: false,
+        draftUpdatedAt: null,
+        publishedAt: now,
+        updatedBy: userId,
+      },
+      $inc: { version: 1 },
+    },
+    { returnDocument: "after", runValidators: true }
+  ).populate("updatedBy", "name email");
+
+  const nextPublished = extractHeroSnapshot(updated || toPublish);
+  return {
+    draft: nextPublished,
+    published: nextPublished,
+    hasUnpublishedChanges: false,
+    draftUpdatedAt: null,
+    publishedAt: updated?.publishedAt || now,
+    version: updated?.version || (existing.version || 1) + 1,
+  };
+};
+
+const resetHeroDraftToPublished = async (userId) => {
+  const existing = await getHeroFull();
+  const updated = await Hero.findOneAndUpdate(
+    { _id: existing._id },
+    {
+      $set: {
+        draft: null,
+        hasUnpublishedChanges: false,
+        draftUpdatedAt: null,
+        updatedBy: userId,
+      },
+      $inc: { version: 1 },
+    },
+    { returnDocument: "after" }
+  ).populate("updatedBy", "name email");
+
+  const published = extractHeroSnapshot(updated || existing);
+  return {
+    draft: published,
+    published,
+    hasUnpublishedChanges: false,
+    draftUpdatedAt: null,
+    publishedAt: updated?.publishedAt || existing.publishedAt || null,
+    version: updated?.version || (existing.version || 1) + 1,
+  };
+};
+
+const resetHeroDraftToSystemDefaults = async (userId) => {
+  const existing = await getHeroFull();
+  const freshDefaults = extractHeroSnapshot(new Hero({ key: HERO_KEY }));
+  const now = new Date();
+
+  const updated = await Hero.findOneAndUpdate(
+    { _id: existing._id },
+    {
+      $set: {
+        draft: freshDefaults,
+        hasUnpublishedChanges: true,
+        draftUpdatedAt: now,
+        updatedBy: userId,
+      },
+      $inc: { version: 1 },
+    },
+    { returnDocument: "after" }
+  ).populate("updatedBy", "name email");
+
+  return {
+    draft: updated?.draft || freshDefaults,
+    published: extractHeroSnapshot(updated || existing),
+    hasUnpublishedChanges: true,
+    draftUpdatedAt: updated?.draftUpdatedAt || now,
+    publishedAt: updated?.publishedAt || existing.publishedAt || null,
+    version: updated?.version || (existing.version || 1) + 1,
+  };
 };
 
 /**
@@ -26,11 +283,59 @@ const updateHero = async (payload, userId) => {
     return Hero.create({ key: HERO_KEY, ...payload, updatedBy: userId });
   }
 
-  return Hero.findByIdAndUpdate(
-    existing._id,
-    { ...payload, updatedBy: userId },
-    { returnDocument: "after", runValidators: true }
-  ).populate("updatedBy", "name email");
+  const merged = { ...payload, updatedBy: userId };
+  const nestedKeys = [
+    "primaryCta",
+    "secondaryCta",
+    "heroImage",
+    "desktopMedia",
+    "mobileMedia",
+    "overlay",
+    "layout",
+    "visibility",
+    "colors",
+    "spacing",
+    "animation",
+  ];
+  for (const k of nestedKeys) {
+    if (payload[k] && typeof payload[k] === "object") {
+      merged[k] = { ...toPlain(existing[k]), ...payload[k] };
+    }
+  }
+  if (payload.typography && typeof payload.typography === "object") {
+    const prevTypo = toPlain(existing.typography);
+    merged.typography = {
+      ...prevTypo,
+      ...payload.typography,
+      ...(payload.typography.headline
+        ? { headline: { ...toPlain(prevTypo.headline), ...payload.typography.headline } }
+        : {}),
+      ...(payload.typography.description
+        ? { description: { ...toPlain(prevTypo.description), ...payload.typography.description } }
+        : {}),
+      ...(payload.typography.eyebrow
+        ? { eyebrow: { ...toPlain(prevTypo.eyebrow), ...payload.typography.eyebrow } }
+        : {}),
+    };
+  }
+  if (payload.buttons && typeof payload.buttons === "object") {
+    const prevBtns = toPlain(existing.buttons);
+    merged.buttons = {
+      ...prevBtns,
+      ...payload.buttons,
+      ...(payload.buttons.primary
+        ? { primary: { ...toPlain(prevBtns.primary), ...payload.buttons.primary } }
+        : {}),
+      ...(payload.buttons.secondary
+        ? { secondary: { ...toPlain(prevBtns.secondary), ...payload.buttons.secondary } }
+        : {}),
+    };
+  }
+
+  return Hero.findByIdAndUpdate(existing._id, merged, {
+    returnDocument: "after",
+    runValidators: true,
+  }).populate("updatedBy", "name email");
 };
 
 /**
@@ -38,33 +343,109 @@ const updateHero = async (payload, userId) => {
  */
 const getShopHero = async () => {
   const hero = await getHero();
-  return (
-    hero.shopHero || {
-      imageUrl: hero.imageUrl || "",
-      publicId: "",
-    }
-  );
+  const current = toPlain(hero.shopHero);
+  return {
+    imageUrl: current.imageUrl ?? hero.imageUrl ?? "",
+    publicId: current.publicId ?? "",
+    mediaType: current.mediaType || "image",
+    desktopMedia: current.desktopMedia || { url: "", publicId: "", posterUrl: "", alt: "" },
+    mobileMedia: current.mobileMedia || { url: "", publicId: "", posterUrl: "", alt: "" },
+    videoUrl: current.videoUrl || "",
+    posterUrl: current.posterUrl || "",
+    headline: current.headline || "",
+    description: current.description || "",
+    cta: current.cta || { enabled: false, label: "", href: "/shop" },
+    overlay: current.overlay || { enabled: false, opacity: 0.4, color: "#000000" },
+    contentAlign: current.contentAlign || "left",
+    verticalAlign: current.verticalAlign || "center",
+  };
 };
 
 /**
- * Update the Shop Hero data on the singleton hero document.
+ * Update the Shop Hero data on the singleton hero document (partial-update safe).
  */
 const updateShopHero = async (payload, userId) => {
   const existing = await getHero();
+  const prev = toPlain(existing.shopHero);
 
-  return Hero.findByIdAndUpdate(
+  const nextShopHero = {
+    ...prev,
+    ...payload,
+    ...(payload.desktopMedia ? { desktopMedia: { ...toPlain(prev.desktopMedia), ...payload.desktopMedia } } : {}),
+    ...(payload.mobileMedia ? { mobileMedia: { ...toPlain(prev.mobileMedia), ...payload.mobileMedia } } : {}),
+    ...(payload.cta ? { cta: { ...toPlain(prev.cta), ...payload.cta } } : {}),
+    ...(payload.overlay ? { overlay: { ...toPlain(prev.overlay), ...payload.overlay } } : {}),
+  };
+
+  const updateDoc = {
+    shopHero: nextShopHero,
+    updatedBy: userId,
+  };
+  if (payload.imageUrl !== undefined) {
+    updateDoc.imageUrl = payload.imageUrl || "";
+  }
+
+  return Hero.findByIdAndUpdate(existing._id, updateDoc, {
+    returnDocument: "after",
+    runValidators: true,
+  }).populate("updatedBy", "name email");
+};
+
+/**
+ * Get the How It Works configuration from the singleton hero document.
+ */
+const getHowItWorks = async () => {
+  const hero = await getHero();
+  const current = toPlain(hero.howItWorks);
+  const steps =
+    Array.isArray(current.steps) && current.steps.length > 0
+      ? current.steps
+      : DEFAULT_HOW_IT_WORKS.steps;
+
+  return {
+    enabled: current.enabled !== undefined ? current.enabled : DEFAULT_HOW_IT_WORKS.enabled,
+    mode: current.mode || DEFAULT_HOW_IT_WORKS.mode,
+    heading: current.heading !== undefined ? current.heading : DEFAULT_HOW_IT_WORKS.heading,
+    subheading:
+      current.subheading !== undefined ? current.subheading : DEFAULT_HOW_IT_WORKS.subheading,
+    steps,
+    video: { ...DEFAULT_HOW_IT_WORKS.video, ...toPlain(current.video) },
+    updatedAt: hero.updatedAt || new Date().toISOString(),
+  };
+};
+
+/**
+ * Update the How It Works configuration on the singleton hero document without
+ * overwriting Hero or Shop Banner fields.
+ */
+const updateHowItWorks = async (payload, userId) => {
+  const existing = await getHero();
+  const prev = toPlain(existing.howItWorks);
+
+  const nextHowItWorks = {
+    ...DEFAULT_HOW_IT_WORKS,
+    ...prev,
+    ...payload,
+    video: {
+      ...DEFAULT_HOW_IT_WORKS.video,
+      ...toPlain(prev.video),
+      ...(payload.video || {}),
+    },
+  };
+
+  const updated = await Hero.findByIdAndUpdate(
     existing._id,
     {
-      shopHero: {
-        imageUrl: payload.imageUrl || "",
-        publicId: payload.publicId || "",
-      },
-      // Keep legacy imageUrl synced for backward compatibility
-      imageUrl: payload.imageUrl || "",
+      howItWorks: nextHowItWorks,
       updatedBy: userId,
     },
     { returnDocument: "after", runValidators: true }
   ).populate("updatedBy", "name email");
+
+  return {
+    ...toPlain(updated?.howItWorks),
+    updatedAt: updated?.updatedAt || new Date().toISOString(),
+  };
 };
 
 /**
@@ -210,8 +591,15 @@ const updateReturnPolicy = async (payload, userId) => {
 export default {
   getHero,
   updateHero,
+  getHeroDraft,
+  saveHeroDraft,
+  publishHeroDraft,
+  resetHeroDraftToPublished,
+  resetHeroDraftToSystemDefaults,
   getShopHero,
   updateShopHero,
+  getHowItWorks,
+  updateHowItWorks,
   getAnnouncementBanner,
   updateAnnouncementBanner,
   getReturnPolicy,

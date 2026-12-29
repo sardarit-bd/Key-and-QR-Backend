@@ -5,10 +5,11 @@ import roleMiddleware from "../../middlewares/role.middleware.js";
 import validateRequest from "../../middlewares/validate.middleware.js";
 import { uploadSingleImage } from "../../middlewares/upload.middleware.js";
 import heroController from "./hero.controller.js";
-import { uploadHeroImage } from "./heroUpload.controller.js";
+import { uploadHeroImage, generateHeroUploadSignature } from "./heroUpload.controller.js";
 import {
   updateHeroValidation,
   updateShopHeroValidation,
+  updateHowItWorksValidation,
   updateAnnouncementBannerValidation,
   updateReturnPolicyValidation,
 } from "./hero.validation.js";
@@ -21,6 +22,9 @@ router.get("/homepage-hero", heroController.getHeroContent);
 
 // Public route — get shop hero image content
 router.get("/shop-hero", heroController.getShopHeroContent);
+
+// Public route — get How It Works content
+router.get("/how-it-works", heroController.getHowItWorks);
 
 // Public route — get announcement banner content
 router.get("/announcement-banner", heroController.getAnnouncementBanner);
@@ -36,6 +40,60 @@ router.post(
   roleMiddleware(roles.ADMIN),
   uploadSingleImage,
   uploadHeroImage
+);
+
+// Admin only — generate short-lived Cloudinary signed upload payload for direct video uploads
+router.post(
+  "/upload-signature",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  generateHeroUploadSignature
+);
+
+// Admin only — update How It Works content
+router.put(
+  "/how-it-works",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  validateRequest(updateHowItWorksValidation),
+  heroController.updateHowItWorks
+);
+
+// Admin only — Hero Draft, Publish & Reset workflow (Phase C3)
+router.get(
+  "/draft",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  heroController.getHeroDraft
+);
+
+router.put(
+  "/draft",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  validateRequest(updateHeroValidation),
+  heroController.saveHeroDraft
+);
+
+router.post(
+  "/publish",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  heroController.publishHeroDraft
+);
+
+router.post(
+  "/draft/reset",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  heroController.resetHeroDraftToPublished
+);
+
+router.post(
+  "/draft/reset-defaults",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  heroController.resetHeroDraftToSystemDefaults
 );
 
 // Admin only — update homepage hero content
