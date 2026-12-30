@@ -520,3 +520,701 @@ test("Phase C3: Reset Draft restores published without modifying live; Reset Def
     }
   );
 });
+
+
+// ============================================================================
+// Phase C3.2: Button Borders & Hero Content Position Tests
+// ============================================================================
+
+test("Phase C3.2 Validation: Accepts independent primary/secondary button borderWidth & borderStyle and rejects invalid values", () => {
+  const { error } = updateHeroValidation.validate({
+    buttons: {
+      primary: { bg: "#111827", text: "#FFFFFF", border: "#C8A06B", borderWidth: 2, borderStyle: "dashed" },
+      secondary: { bg: "#FFFFFF00", text: "#111827", border: "#111827", borderWidth: 0, borderStyle: "none" },
+    },
+  });
+  assert.equal(error, undefined);
+
+  assert.ok(updateHeroValidation.validate({ buttons: { primary: { borderWidth: 10 } } }).error);
+  assert.ok(updateHeroValidation.validate({ buttons: { primary: { borderWidth: -1 } } }).error);
+  assert.ok(updateHeroValidation.validate({ buttons: { secondary: { borderStyle: "double" } } }).error);
+});
+
+test("Phase C3.2 Validation: Accepts desktop/mobile Hero content position & custom X/Y offsets and rejects out-of-bounds values", () => {
+  const { error } = updateHeroValidation.validate({
+    layout: {
+      textAlign: "center",
+      verticalAlign: "center",
+      position: {
+        desktop: { horizontal: "custom", vertical: "custom", offsetX: 12, offsetY: -8, edgePaddingX: 48 },
+        mobile: { horizontal: "center", vertical: "bottom", offsetX: 0, offsetY: 0, edgePaddingX: 16 },
+      },
+    },
+    spacing: { contentWidth: 80 },
+  });
+  assert.equal(error, undefined);
+
+  assert.ok(
+    updateHeroValidation.validate({ layout: { position: { desktop: { horizontal: "floating" } } } }).error
+  );
+  assert.ok(
+    updateHeroValidation.validate({ layout: { position: { desktop: { offsetX: 80 } } } }).error
+  );
+  assert.ok(
+    updateHeroValidation.validate({ layout: { position: { mobile: { offsetY: -50 } } } }).error
+  );
+  assert.ok(
+    updateHeroValidation.validate({ spacing: { contentWidth: 20 } }).error
+  );
+});
+
+test("Phase C3.2 Repository: Partial draft save preserves desktop position when updating mobile position, and publishes cleanly", async () => {
+  const existingDoc = {
+    _id: "hero-1",
+    key: "homepage-hero",
+    layout: {
+      textAlign: "left",
+      verticalAlign: "center",
+      position: {
+        desktop: { horizontal: "right", vertical: "top", offsetX: 0, offsetY: 0, edgePaddingX: 32 },
+        mobile: { horizontal: "left", vertical: "center", offsetX: 0, offsetY: 0, edgePaddingX: 0 },
+      },
+    },
+    buttons: {
+      primary: { bg: "#111827", text: "#FFFFFF", border: "#111827", borderWidth: 2, borderStyle: "solid" },
+      secondary: { bg: "#FFFFFF00", text: "#1F2937", border: "#D1D5DB", borderWidth: 1, borderStyle: "dashed" },
+    },
+    draft: null,
+    hasUnpublishedChanges: false,
+    version: 1,
+  };
+  let capturedDraftUpdate = null;
+
+  await withPatched(
+    [
+      [Hero, "findOne", () => ({ populate: async () => existingDoc })],
+      [
+        Hero,
+        "findOneAndUpdate",
+        (_filter, update) => {
+          capturedDraftUpdate = update;
+          return { populate: async () => ({ ...existingDoc, ...update.$set, version: 2 }) };
+        },
+      ],
+    ],
+    async () => {
+      const res = await heroRepository.saveHeroDraft(
+        {
+          layout: {
+            position: {
+              mobile: { horizontal: "custom", offsetX: -10 },
+            },
+          },
+          buttons: {
+            secondary: { borderStyle: "dotted", borderWidth: 3 },
+          },
+        },
+        "admin-1",
+        1
+      );
+
+      assert.equal(res.hasUnpublishedChanges, true);
+      assert.equal(capturedDraftUpdate.$set.draft.layout.position.desktop.horizontal, "right");
+      assert.equal(capturedDraftUpdate.$set.draft.layout.position.desktop.edgePaddingX, 32);
+      assert.equal(capturedDraftUpdate.$set.draft.layout.position.mobile.horizontal, "custom");
+      assert.equal(capturedDraftUpdate.$set.draft.layout.position.mobile.offsetX, -10);
+      assert.equal(capturedDraftUpdate.$set.draft.buttons.primary.borderWidth, 2);
+      assert.equal(capturedDraftUpdate.$set.draft.buttons.secondary.borderStyle, "dotted");
+      assert.equal(capturedDraftUpdate.$set.draft.buttons.secondary.borderWidth, 3);
+    }
+  );
+});
+
+
+// ============================================================================
+// Phase C3.4: Responsive Top & Bottom Spacing Controls Tests
+// ============================================================================
+
+test("Phase C3.4 Validation: Accepts independent desktop/tablet/mobile top & bottom spacing (0–300px) and rejects out-of-bounds", () => {
+  const { error } = updateHeroValidation.validate({
+    spacing: {
+      paddingTopDesktop: 120,
+      paddingBottomDesktop: 48,
+      paddingTopTablet: 96,
+      paddingBottomTablet: 64,
+      paddingTopMobile: 32,
+      paddingBottomMobile: 24,
+    },
+  });
+  assert.equal(error, undefined);
+
+  assert.ok(updateHeroValidation.validate({ spacing: { paddingTopDesktop: 350 } }).error);
+  assert.ok(updateHeroValidation.validate({ spacing: { paddingBottomTablet: -5 } }).error);
+  assert.ok(updateHeroValidation.validate({ spacing: { paddingTopMobile: 400 } }).error);
+});
+
+test("Phase C3.4 Repository: Partial spacing draft update preserves untouched viewports", async () => {
+  const existingDoc = {
+    _id: "hero-1",
+    key: "homepage-hero",
+    spacing: {
+      paddingTopDesktop: 120,
+      paddingBottomDesktop: 80,
+      paddingTopTablet: 80,
+      paddingBottomTablet: 80,
+      paddingTopMobile: 64,
+      paddingBottomMobile: 64,
+    },
+    draft: null,
+    hasUnpublishedChanges: false,
+    version: 1,
+  };
+  let capturedDraftUpdate = null;
+
+  await withPatched(
+    [
+      [Hero, "findOne", () => ({ populate: async () => existingDoc })],
+      [
+        Hero,
+        "findOneAndUpdate",
+        (_filter, update) => {
+          capturedDraftUpdate = update;
+          return { populate: async () => ({ ...existingDoc, ...update.$set, version: 2 }) };
+        },
+      ],
+    ],
+    async () => {
+      await heroRepository.saveHeroDraft(
+        { spacing: { paddingTopMobile: 24, paddingBottomMobile: 40 } },
+        "admin-1",
+        1
+      );
+      assert.equal(capturedDraftUpdate.$set.draft.spacing.paddingTopDesktop, 120);
+      assert.equal(capturedDraftUpdate.$set.draft.spacing.paddingBottomDesktop, 80);
+      assert.equal(capturedDraftUpdate.$set.draft.spacing.paddingTopTablet, 80);
+      assert.equal(capturedDraftUpdate.$set.draft.spacing.paddingTopMobile, 24);
+      assert.equal(capturedDraftUpdate.$set.draft.spacing.paddingBottomMobile, 40);
+    }
+  );
+});
+
+
+// ============================================================================
+// Phase 3A: How It Works CMS Draft, Publish, Reset & Isolation Tests
+// ============================================================================
+
+test("Phase 3A: Saving How It Works draft does NOT modify published howItWorks or Hero draft, and rejects stale version with 409", async () => {
+  const existingDoc = {
+    _id: "hero-1",
+    key: "homepage-hero",
+    title: "Live Hero Title",
+    draft: { title: "Unpublished Hero Draft" },
+    howItWorks: {
+      enabled: true,
+      mode: "steps",
+      heading: "Live How It Works",
+      subheading: "Live subheading",
+      steps: [{ title: "Scan", description: "Desc", icon: "ScanLine", imageUrl: "", order: 1, enabled: true }],
+      video: { url: "", publicId: "", posterUrl: "", autoplay: false, muted: true, loop: true, controls: true },
+    },
+    howItWorksDraft: null,
+    howItWorksHasUnpublishedChanges: false,
+    howItWorksVersion: 4,
+  };
+  let capturedUpdate = null;
+
+  await withPatched(
+    [
+      [Hero, "findOne", () => ({ populate: async () => existingDoc })],
+      [
+        Hero,
+        "findOneAndUpdate",
+        (_filter, update) => {
+          capturedUpdate = update;
+          return {
+            populate: async () => ({
+              ...existingDoc,
+              ...update.$set,
+              howItWorksVersion: 5,
+            }),
+          };
+        },
+      ],
+    ],
+    async () => {
+      // Stale version must throw 409
+      await assert.rejects(
+        () => heroRepository.saveHowItWorksDraft({ heading: "Stale" }, "admin-1", 2),
+        (err) => err.statusCode === 409
+      );
+
+      // Valid version saves draft without touching live howItWorks or Hero draft
+      const res = await heroRepository.saveHowItWorksDraft(
+        { mode: "video", heading: "Draft Video Heading", video: { url: "https://res.cloudinary.com/demo/video/upload/v1/demo.mp4" } },
+        "admin-1",
+        4
+      );
+      assert.equal(capturedUpdate.$set.howItWorks, undefined);
+      assert.equal(capturedUpdate.$set.draft, undefined);
+      assert.equal(capturedUpdate.$set.howItWorksDraft.mode, "video");
+      assert.equal(capturedUpdate.$set.howItWorksDraft.heading, "Draft Video Heading");
+      assert.equal(capturedUpdate.$set.howItWorksDraft.video.muted, true);
+      assert.equal(capturedUpdate.$set.howItWorksHasUnpublishedChanges, true);
+      assert.equal(res.published.heading, "Live How It Works");
+      assert.equal(res.draft.heading, "Draft Video Heading");
+      assert.equal(res.version, 5);
+    }
+  );
+});
+
+test("Phase 3A: Publishing How It Works draft promotes draft to live howItWorks, clears draft, and sets publishedAt", async () => {
+  const existingDoc = {
+    _id: "hero-1",
+    key: "homepage-hero",
+    howItWorks: {
+      enabled: true,
+      mode: "steps",
+      heading: "Old Live Heading",
+      subheading: "Sub",
+      steps: [{ title: "Scan", description: "Desc", icon: "ScanLine", imageUrl: "", order: 1, enabled: true }],
+      video: { url: "", publicId: "", posterUrl: "", autoplay: false, muted: true, loop: true, controls: true },
+    },
+    howItWorksDraft: {
+      enabled: true,
+      mode: "video",
+      heading: "New Published Video Heading",
+      subheading: "Watch demo",
+      steps: [{ title: "Scan", description: "Desc", icon: "ScanLine", imageUrl: "", order: 1, enabled: true }],
+      video: { url: "https://res.cloudinary.com/demo/video/upload/v1/demo.mp4", publicId: "hero/how-it-works/demo", posterUrl: "", autoplay: false, muted: true, loop: true, controls: true },
+    },
+    howItWorksHasUnpublishedChanges: true,
+    howItWorksVersion: 5,
+  };
+  let capturedUpdate = null;
+
+  await withPatched(
+    [
+      [Hero, "findOne", () => ({ populate: async () => existingDoc })],
+      [
+        Hero,
+        "findOneAndUpdate",
+        (_filter, update) => {
+          capturedUpdate = update;
+          return {
+            populate: async () => ({
+              ...existingDoc,
+              ...update.$set,
+              howItWorksVersion: 6,
+            }),
+          };
+        },
+      ],
+    ],
+    async () => {
+      const res = await heroRepository.publishHowItWorksDraft("admin-1");
+      assert.equal(capturedUpdate.$set.howItWorks.heading, "New Published Video Heading");
+      assert.equal(capturedUpdate.$set.howItWorks.mode, "video");
+      assert.equal(capturedUpdate.$set.howItWorksDraft, null);
+      assert.equal(capturedUpdate.$set.howItWorksHasUnpublishedChanges, false);
+      assert.ok(capturedUpdate.$set.howItWorksPublishedAt instanceof Date);
+      assert.equal(res.published.heading, "New Published Video Heading");
+      assert.equal(res.hasUnpublishedChanges, false);
+      assert.equal(res.version, 6);
+    }
+  );
+});
+
+test("Phase 3A: Reset Draft restores published without changing live; Reset Defaults writes defaults to draft only", async () => {
+  const existingDoc = {
+    _id: "hero-1",
+    key: "homepage-hero",
+    howItWorks: {
+      enabled: true,
+      mode: "video",
+      heading: "Live Custom Video",
+      subheading: "Sub",
+      steps: [{ title: "Custom", description: "Desc", icon: "Star", imageUrl: "", order: 1, enabled: true }],
+      video: { url: "https://res.cloudinary.com/demo/video/upload/v1/live.mp4", publicId: "", posterUrl: "", autoplay: false, muted: true, loop: true, controls: true },
+    },
+    howItWorksDraft: { heading: "Dirty Draft" },
+    howItWorksHasUnpublishedChanges: true,
+    howItWorksVersion: 2,
+  };
+  let capturedUpdate = null;
+
+  await withPatched(
+    [
+      [Hero, "findOne", () => ({ populate: async () => existingDoc })],
+      [
+        Hero,
+        "findOneAndUpdate",
+        (_filter, update) => {
+          capturedUpdate = update;
+          return {
+            populate: async () => ({
+              ...existingDoc,
+              ...update.$set,
+              howItWorksVersion: 3,
+            }),
+          };
+        },
+      ],
+    ],
+    async () => {
+      const resetRes = await heroRepository.resetHowItWorksDraftToPublished("admin-1");
+      assert.equal(capturedUpdate.$set.howItWorksDraft, null);
+      assert.equal(capturedUpdate.$set.howItWorksHasUnpublishedChanges, false);
+      assert.equal(resetRes.draft.heading, "Live Custom Video");
+
+      const defaultsRes = await heroRepository.resetHowItWorksDraftToSystemDefaults("admin-1");
+      assert.equal(capturedUpdate.$set.howItWorks, undefined);
+      assert.equal(capturedUpdate.$set.howItWorksDraft.mode, "steps");
+      assert.equal(capturedUpdate.$set.howItWorksDraft.steps.length, 4);
+      assert.equal(defaultsRes.published.heading, "Live Custom Video");
+      assert.equal(defaultsRes.hasUnpublishedChanges, true);
+    }
+  );
+});
+
+test("Phase 3A: Public getHero excludes both draft and howItWorksDraft", async () => {
+  let capturedSelect = null;
+  await withPatched(
+    [
+      [
+        Hero,
+        "findOne",
+        () => ({
+          select: (sel) => {
+            capturedSelect = sel;
+            return { populate: async () => ({ key: "homepage-hero" }) };
+          },
+        }),
+      ],
+    ],
+    async () => {
+      await heroRepository.getHero();
+      assert.match(capturedSelect, /-draft/);
+      assert.match(capturedSelect, /-howItWorksDraft/);
+    }
+  );
+});
+
+
+// ============================================================================
+// Independent Dedicated /how-it-works Page CMS Isolation Tests
+// ============================================================================
+
+test("Dedicated How It Works Page: Saving & publishing draft does NOT modify Homepage howItWorks, and rejects stale version with 409", async () => {
+  const existingDoc = {
+    _id: "hero-1",
+    key: "homepage-hero",
+    howItWorks: {
+      enabled: true,
+      mode: "steps",
+      heading: "Homepage How It Works",
+      subheading: "Home sub",
+      steps: [{ title: "Scan", description: "D", icon: "ScanLine", imageUrl: "", order: 1, enabled: true }],
+    },
+    howItWorksPage: {
+      enabled: true,
+      heading: "Dedicated Page Live",
+      subheading: "Original 3 steps",
+      steps: [{ title: "Choose Your Shell", description: "Pick", icon: "Sparkles", imageUrl: "/how-it-works/shell.webp", order: 1, enabled: true }],
+    },
+    howItWorksPageDraft: null,
+    howItWorksPageHasUnpublishedChanges: false,
+    howItWorksPageVersion: 2,
+  };
+  let capturedUpdate = null;
+
+  await withPatched(
+    [
+      [Hero, "findOne", () => ({ populate: async () => existingDoc })],
+      [
+        Hero,
+        "findOneAndUpdate",
+        (_filter, update) => {
+          capturedUpdate = update;
+          return {
+            populate: async () => ({
+              ...existingDoc,
+              ...update.$set,
+              howItWorksPageVersion: 3,
+            }),
+          };
+        },
+      ],
+    ],
+    async () => {
+      await assert.rejects(
+        () => heroRepository.saveHowItWorksPageDraft({ heading: "Stale" }, "admin-1", 1),
+        (err) => err.statusCode === 409
+      );
+
+      const saved = await heroRepository.saveHowItWorksPageDraft(
+        { heading: "Dedicated Draft Title", colors: { pageBg: "#FFFFFF" } },
+        "admin-1",
+        2
+      );
+      assert.equal(capturedUpdate.$set.howItWorks, undefined);
+      assert.equal(capturedUpdate.$set.howItWorksDraft, undefined);
+      assert.equal(capturedUpdate.$set.howItWorksPageDraft.heading, "Dedicated Draft Title");
+      assert.equal(capturedUpdate.$set.howItWorksPageDraft.colors.pageBg, "#FFFFFF");
+      assert.equal(saved.published.heading, "Dedicated Page Live");
+
+      existingDoc.howItWorksPageDraft = capturedUpdate.$set.howItWorksPageDraft;
+      const published = await heroRepository.publishHowItWorksPageDraft("admin-1");
+      assert.equal(capturedUpdate.$set.howItWorks, undefined);
+      assert.equal(capturedUpdate.$set.howItWorksPage.heading, "Dedicated Draft Title");
+      assert.equal(capturedUpdate.$set.howItWorksPageDraft, null);
+      assert.equal(published.hasUnpublishedChanges, false);
+    }
+  );
+});
+
+test("Dedicated How It Works Page: Public getHero excludes draft, howItWorksDraft, and howItWorksPageDraft", async () => {
+  let capturedSelect = null;
+  await withPatched(
+    [
+      [
+        Hero,
+        "findOne",
+        () => ({
+          select: (sel) => {
+            capturedSelect = sel;
+            return { populate: async () => ({ key: "homepage-hero" }) };
+          },
+        }),
+      ],
+    ],
+    async () => {
+      await heroRepository.getHero();
+      assert.match(capturedSelect, /-draft/);
+      assert.match(capturedSelect, /-howItWorksDraft/);
+      assert.match(capturedSelect, /-howItWorksPageDraft/);
+    }
+  );
+});
+
+
+// ============================================================================
+// Phase 4B: Shop Banner CMS Backend Foundation Tests
+// ============================================================================
+
+test("Phase 4B Validation: Accepts Shop Banner visual config (typography, colors, layout, videoPlayback) and rejects invalid values", () => {
+  const { error } = updateShopHeroValidation.validate({
+    enabled: true,
+    mediaType: "video",
+    videoUrl: "https://res.cloudinary.com/demo/video/upload/v1/shop.mp4",
+    posterUrl: "https://res.cloudinary.com/demo/image/upload/v1/poster.jpg",
+    videoPlayback: { autoplay: true, muted: true, loop: true, controls: false },
+    headline: "Spring Collection",
+    description: "Limited edition charms",
+    cta: { enabled: true, label: "Shop Now", href: "/shop" },
+    overlay: { enabled: true, opacity: 0.5, color: "#000000" },
+    typography: { fontFamily: "playfair", headlineSizeDesktop: "xl", headlineWeight: "bold" },
+    colors: { sectionBg: "#2E2A24", headline: "#FFFFFF", ctaBg: "#C8A06B", ctaText: "#111827" },
+    layout: { heightDesktop: 280, heightTablet: 240, heightMobile: 200, contentMaxWidth: 700 },
+  });
+  assert.equal(error, undefined);
+
+  assert.ok(updateShopHeroValidation.validate({ colors: { headline: "not-hex" } }).error);
+  assert.ok(updateShopHeroValidation.validate({ layout: { heightDesktop: 999 } }).error);
+  assert.ok(updateShopHeroValidation.validate({ typography: { fontFamily: "comic-sans" } }).error);
+});
+
+test("Phase 4B Repository: Shop Banner draft isolation, legacy image fallback, 409 conflict, publish, reset draft & reset defaults", async () => {
+  const existingDoc = {
+    _id: "hero-1",
+    key: "homepage-hero",
+    imageUrl: "https://res.cloudinary.com/demo/image/upload/v1/legacy-shop.jpg",
+    shopHero: {
+      imageUrl: "https://res.cloudinary.com/demo/image/upload/v1/legacy-shop.jpg",
+      headline: "Live Shop Headline",
+    },
+    shopHeroDraft: null,
+    shopHeroHasUnpublishedChanges: false,
+    shopHeroVersion: 3,
+  };
+  let capturedUpdate = null;
+
+  await withPatched(
+    [
+      [Hero, "findOne", () => ({ populate: async () => existingDoc })],
+      [
+        Hero,
+        "findOneAndUpdate",
+        (_filter, update) => {
+          capturedUpdate = update;
+          return {
+            populate: async () => ({
+              ...existingDoc,
+              ...update.$set,
+              shopHeroVersion: 4,
+            }),
+          };
+        },
+      ],
+    ],
+    async () => {
+      // Legacy imageUrl normalizes into desktopMedia.url
+      const initial = await heroRepository.getShopHeroDraft();
+      assert.equal(initial.published.desktopMedia.url, "https://res.cloudinary.com/demo/image/upload/v1/legacy-shop.jpg");
+
+      // Stale version returns 409
+      await assert.rejects(
+        () => heroRepository.saveShopHeroDraft({ headline: "Stale" }, "admin-1", 1),
+        (err) => err.statusCode === 409
+      );
+
+      // Save draft does not overwrite live shopHero or other Hero CMS configs
+      const saved = await heroRepository.saveShopHeroDraft(
+        { headline: "Draft Shop Headline", colors: { ctaBg: "#C8A06B" } },
+        "admin-1",
+        3
+      );
+      assert.equal(capturedUpdate.$set.shopHero, undefined);
+      assert.equal(capturedUpdate.$set.draft, undefined);
+      assert.equal(capturedUpdate.$set.howItWorksDraft, undefined);
+      assert.equal(capturedUpdate.$set.shopHeroDraft.headline, "Draft Shop Headline");
+      assert.equal(capturedUpdate.$set.shopHeroDraft.colors.ctaBg, "#C8A06B");
+      assert.equal(saved.published.headline, "Live Shop Headline");
+
+      // Publish promotes draft to live shopHero and clears shopHeroDraft
+      existingDoc.shopHeroDraft = capturedUpdate.$set.shopHeroDraft;
+      const published = await heroRepository.publishShopHeroDraft("admin-1");
+      assert.equal(capturedUpdate.$set.shopHero.headline, "Draft Shop Headline");
+      assert.equal(capturedUpdate.$set.shopHeroDraft, null);
+      assert.equal(capturedUpdate.$set.shopHeroHasUnpublishedChanges, false);
+      assert.ok(capturedUpdate.$set.shopHeroPublishedAt instanceof Date);
+      assert.equal(published.hasUnpublishedChanges, false);
+
+      // Reset defaults writes factory defaults to draft only
+      const defaultsRes = await heroRepository.resetShopHeroDraftToSystemDefaults("admin-1");
+      assert.equal(capturedUpdate.$set.shopHero, undefined);
+      assert.equal(capturedUpdate.$set.shopHeroDraft.headline, "");
+      assert.equal(defaultsRes.hasUnpublishedChanges, true);
+    }
+  );
+});
+
+test("Phase 4B: Public getHero excludes shopHeroDraft alongside all other drafts", async () => {
+  let capturedSelect = null;
+  await withPatched(
+    [
+      [
+        Hero,
+        "findOne",
+        () => ({
+          select: (sel) => {
+            capturedSelect = sel;
+            return { populate: async () => ({ key: "homepage-hero" }) };
+          },
+        }),
+      ],
+    ],
+    async () => {
+      await heroRepository.getHero();
+      assert.match(capturedSelect, /-shopHeroDraft/);
+    }
+  );
+});
+
+
+test("Shop Banner Bug Fix: Public getShopHero returns complete published config including colors, typography, layout, videoPlayback, and enabled", async () => {
+  const doc = {
+    key: "homepage-hero",
+    shopHero: {
+      enabled: true,
+      imageUrl: "https://res.cloudinary.com/demo/image/upload/v1/banner.jpg",
+      headline: "Spring Sale",
+      description: "Save 20% on all charms",
+      cta: { enabled: true, label: "Shop Now", href: "/shop" },
+      colors: { sectionBg: "#FAF9F7", headline: "#111827", description: "#374151", ctaBg: "#111827", ctaText: "#FFFFFF", ctaBorder: "#111827" },
+      typography: { fontFamily: "playfair", headlineSizeDesktop: "xl", headlineWeight: "bold" },
+      layout: { heightDesktop: 300, heightTablet: 260, heightMobile: 220, contentMaxWidth: 720 },
+      videoPlayback: { autoplay: true, muted: true, loop: true, controls: false },
+    },
+  };
+
+  await withPatched(
+    [
+      [
+        Hero,
+        "findOne",
+        () => ({
+          select: () => ({ populate: async () => doc }),
+        }),
+      ],
+    ],
+    async () => {
+      const pub = await heroRepository.getShopHero();
+      assert.equal(pub.enabled, true);
+      assert.equal(pub.headline, "Spring Sale");
+      assert.equal(pub.description, "Save 20% on all charms");
+      assert.equal(pub.colors.headline, "#111827");
+      assert.equal(pub.colors.description, "#374151");
+      assert.equal(pub.typography.fontFamily, "playfair");
+      assert.equal(pub.layout.heightDesktop, 300);
+      assert.equal(pub.videoPlayback.autoplay, true);
+    }
+  );
+});
+
+
+test("Critical Bug Fix: Publishing real Mongoose subdocument shopHeroDraft preserves headline, description, cta, colors, typography, and layout", async () => {
+  const realMongooseDoc = new Hero({
+    key: "homepage-hero",
+    shopHero: {
+      imageUrl: "https://res.cloudinary.com/demo/image/upload/v1/banner.jpg",
+      headline: "",
+      description: "",
+      cta: { enabled: false, label: "", href: "/shop" },
+    },
+    shopHeroDraft: {
+      enabled: true,
+      imageUrl: "https://res.cloudinary.com/demo/image/upload/v1/banner.jpg",
+      headline: "Spring Collection",
+      description: "Handcrafted shell charms",
+      cta: { enabled: true, label: "Shop Now", href: "/shop" },
+      colors: { sectionBg: "#FAF9F7", headline: "#111827", description: "#374151", ctaBg: "#111827", ctaText: "#FFFFFF", ctaBorder: "#111827" },
+      typography: { fontFamily: "playfair", headlineSizeDesktop: "xl", headlineWeight: "bold" },
+      layout: { heightDesktop: 280, heightTablet: 240, heightMobile: 208, contentMaxWidth: 680 },
+    },
+    shopHeroHasUnpublishedChanges: true,
+    shopHeroVersion: 2,
+  });
+
+  let capturedUpdate = null;
+
+  await withPatched(
+    [
+      [Hero, "findOne", () => ({ populate: async () => realMongooseDoc })],
+      [
+        Hero,
+        "findOneAndUpdate",
+        (_filter, update) => {
+          capturedUpdate = update;
+          return {
+            populate: async () => ({
+              ...realMongooseDoc.toObject(),
+              ...update.$set,
+              shopHeroVersion: 3,
+            }),
+          };
+        },
+      ],
+    ],
+    async () => {
+      const res = await heroRepository.publishShopHeroDraft("admin-1");
+      assert.equal(capturedUpdate.$set.shopHero.headline, "Spring Collection");
+      assert.equal(capturedUpdate.$set.shopHero.description, "Handcrafted shell charms");
+      assert.equal(capturedUpdate.$set.shopHero.cta.label, "Shop Now");
+      assert.equal(capturedUpdate.$set.shopHero.colors.headline, "#111827");
+      assert.equal(capturedUpdate.$set.shopHero.typography.fontFamily, "playfair");
+      assert.equal(capturedUpdate.$set.shopHero.layout.heightDesktop, 280);
+      assert.equal(res.published.headline, "Spring Collection");
+      assert.equal(res.published.description, "Handcrafted shell charms");
+    }
+  );
+});

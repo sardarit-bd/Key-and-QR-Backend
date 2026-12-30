@@ -60,6 +60,7 @@ const corsOptions = {
     "x-timezone",
     "x-timezone-offset",
     "x-client-timezone",
+    "x-hero-version",
   ],
   exposedHeaders: ["Set-Cookie", "Authorization"],
   preflightContinue: false,

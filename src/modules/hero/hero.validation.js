@@ -75,6 +75,8 @@ const buttonStyleValidation = Joi.object({
   bg: hexColorSchema.allow("").optional(),
   text: hexColorSchema.allow("").optional(),
   border: hexColorSchema.allow("").optional(),
+  borderWidth: Joi.number().min(0).max(6).optional(),
+  borderStyle: Joi.string().valid("none", "solid", "dashed", "dotted").optional(),
   hoverBg: hexColorSchema.allow("").optional(),
   hoverText: hexColorSchema.allow("").optional(),
 });
@@ -90,9 +92,16 @@ const buttonsValidation = Joi.object({
 const spacingValidation = Joi.object({
   minHeightDesktop: Joi.number().min(40).max(100).optional(),
   minHeightMobile: Joi.number().min(40).max(100).optional(),
+  contentWidth: Joi.number().min(40).max(100).optional(),
   contentMaxWidth: Joi.number().min(320).max(1200).optional(),
   paddingYDesktop: Joi.number().min(16).max(200).optional(),
   paddingYMobile: Joi.number().min(16).max(160).optional(),
+  paddingTopDesktop: Joi.number().min(0).max(300).optional(),
+  paddingBottomDesktop: Joi.number().min(0).max(300).optional(),
+  paddingTopTablet: Joi.number().min(0).max(300).optional(),
+  paddingBottomTablet: Joi.number().min(0).max(300).optional(),
+  paddingTopMobile: Joi.number().min(0).max(300).optional(),
+  paddingBottomMobile: Joi.number().min(0).max(300).optional(),
   contentGap: Joi.number().min(8).max(64).optional(),
 });
 
@@ -112,9 +121,21 @@ const overlayValidation = Joi.object({
   color: Joi.string().max(50).allow("").optional(),
 });
 
+const positionViewportValidation = Joi.object({
+  horizontal: Joi.string().valid("left", "center", "right", "custom").optional(),
+  vertical: Joi.string().valid("top", "center", "bottom", "custom").optional(),
+  offsetX: Joi.number().min(-35).max(35).optional(),
+  offsetY: Joi.number().min(-35).max(35).optional(),
+  edgePaddingX: Joi.number().min(0).max(160).optional(),
+});
+
 const layoutValidation = Joi.object({
   textAlign: Joi.string().valid("left", "center", "right").optional(),
   verticalAlign: Joi.string().valid("top", "center", "bottom").optional(),
+  position: Joi.object({
+    desktop: positionViewportValidation.optional(),
+    mobile: positionViewportValidation.optional(),
+  }).optional(),
 });
 
 const visibilityValidation = Joi.object({
@@ -148,6 +169,7 @@ const featureValidation = Joi.object({
     "string.max": "Feature description cannot exceed 500 characters",
   }),
   enabled: Joi.boolean().default(true),
+  expectedVersion: Joi.number().integer().min(1).allow(null).optional(),
   order: Joi.number().integer().min(0).default(0),
 });
 
@@ -197,6 +219,7 @@ export const updateHeroValidation = Joi.object({
   }),
 
   enabled: Joi.boolean().default(true),
+  expectedVersion: Joi.number().integer().min(1).allow(null).optional(),
 
   // Legacy fields — accepted so the frozen legacy admin page still works.
   subtitle: Joi.string().max(1000).allow("").optional(),
@@ -208,6 +231,7 @@ export const updateHeroValidation = Joi.object({
 });
 
 export const updateShopHeroValidation = Joi.object({
+  enabled: Joi.boolean().optional(),
   imageUrl: mediaUrlSchema.optional(),
   publicId: Joi.string().max(500).allow("").optional(),
   mediaType: Joi.string().valid("image", "video").optional(),
@@ -215,6 +239,12 @@ export const updateShopHeroValidation = Joi.object({
   mobileMedia: mediaAssetValidation.optional(),
   videoUrl: mediaUrlSchema.optional(),
   posterUrl: mediaUrlSchema.optional(),
+  videoPlayback: Joi.object({
+    autoplay: Joi.boolean().optional(),
+    muted: Joi.boolean().optional(),
+    loop: Joi.boolean().optional(),
+    controls: Joi.boolean().optional(),
+  }).optional(),
   headline: Joi.string().max(200).allow("").optional(),
   description: Joi.string().max(1000).allow("").optional(),
   cta: Joi.object({
@@ -225,6 +255,33 @@ export const updateShopHeroValidation = Joi.object({
   overlay: overlayValidation.optional(),
   contentAlign: Joi.string().valid("left", "center", "right").optional(),
   verticalAlign: Joi.string().valid("top", "center", "bottom").optional(),
+  typography: Joi.object({
+    fontFamily: Joi.string().valid("inter", "playfair", "cormorant").optional(),
+    headlineSizeDesktop: Joi.string().valid("sm", "md", "lg", "xl").optional(),
+    headlineSizeMobile: Joi.string().valid("xs", "sm", "md", "lg").optional(),
+    headlineWeight: Joi.string().valid("normal", "medium", "semibold", "bold").optional(),
+    headlineLineHeight: Joi.string().valid("tight", "snug", "normal", "relaxed").optional(),
+    descriptionSizeDesktop: Joi.string().valid("xs", "sm", "md", "lg").optional(),
+    descriptionSizeMobile: Joi.string().valid("xs", "sm", "md").optional(),
+    descriptionLineHeight: Joi.string().valid("normal", "relaxed", "loose").optional(),
+  }).optional(),
+  colors: Joi.object({
+    sectionBg: hexColorSchema.optional(),
+    headline: hexColorSchema.optional(),
+    description: hexColorSchema.optional(),
+    ctaBg: hexColorSchema.optional(),
+    ctaText: hexColorSchema.optional(),
+    ctaBorder: hexColorSchema.optional(),
+  }).optional(),
+  layout: Joi.object({
+    heightDesktop: Joi.number().min(140).max(600).optional(),
+    heightTablet: Joi.number().min(140).max(520).optional(),
+    heightMobile: Joi.number().min(120).max(480).optional(),
+    contentMaxWidth: Joi.number().min(280).max(1200).optional(),
+    paddingYDesktop: Joi.number().min(0).max(160).optional(),
+    paddingYMobile: Joi.number().min(0).max(120).optional(),
+  }).optional(),
+  expectedVersion: Joi.number().integer().min(1).allow(null).optional(),
 });
 
 const howItWorksStepValidation = Joi.object({
@@ -238,6 +295,7 @@ const howItWorksStepValidation = Joi.object({
   imageUrl: mediaUrlSchema.default(""),
   order: Joi.number().integer().min(0).default(0),
   enabled: Joi.boolean().default(true),
+  expectedVersion: Joi.number().integer().min(1).allow(null).optional(),
 });
 
 export const updateHowItWorksValidation = Joi.object({
@@ -255,6 +313,61 @@ export const updateHowItWorksValidation = Joi.object({
     loop: Joi.boolean().optional(),
     controls: Joi.boolean().optional(),
   }).optional(),
+  expectedVersion: Joi.number().integer().min(1).allow(null).optional(),
+});
+
+const howItWorksPageStepValidation = Joi.object({
+  title: Joi.string().trim().min(1).max(120).required(),
+  description: Joi.string().max(500).allow("").default(""),
+  icon: Joi.string().max(100).allow("").default("Sparkles"),
+  imageUrl: mediaUrlSchema.default(""),
+  bgColor: hexColorSchema.optional(),
+  iconColor: hexColorSchema.optional(),
+  order: Joi.number().integer().min(0).default(0),
+  enabled: Joi.boolean().default(true),
+});
+
+export const updateHowItWorksPageValidation = Joi.object({
+  enabled: Joi.boolean().optional(),
+  eyebrow: Joi.string().max(200).allow("").optional(),
+  heading: Joi.string().max(200).allow("").optional(),
+  subheading: Joi.string().max(500).allow("").optional(),
+  cta: Joi.object({
+    enabled: Joi.boolean().optional(),
+    label: Joi.string().max(120).allow("").optional(),
+    href: hrefSchema.optional(),
+  }).optional(),
+  steps: Joi.array().items(howItWorksPageStepValidation).min(1).max(8).optional(),
+  layout: Joi.object({
+    maxWidth: Joi.number().min(800).max(1800).optional(),
+    paddingYDesktop: Joi.number().min(0).max(200).optional(),
+    paddingYMobile: Joi.number().min(0).max(160).optional(),
+    stepGap: Joi.number().min(12).max(96).optional(),
+    showConnectors: Joi.boolean().optional(),
+    showHeartDivider: Joi.boolean().optional(),
+    imageSizeDesktop: Joi.number().min(140).max(440).optional(),
+    imageSizeMobile: Joi.number().min(120).max(340).optional(),
+  }).optional(),
+  typography: Joi.object({
+    fontFamily: Joi.string().valid("inter", "playfair", "cormorant").optional(),
+    headingSizeDesktop: Joi.string().valid("md", "lg", "xl", "2xl").optional(),
+    headingSizeMobile: Joi.string().valid("sm", "md", "lg", "xl").optional(),
+    headingWeight: Joi.string().valid("normal", "medium", "semibold", "bold").optional(),
+  }).optional(),
+  colors: Joi.object({
+    pageBg: hexColorSchema.optional(),
+    heading: hexColorSchema.optional(),
+    subheading: hexColorSchema.optional(),
+    stepNumberBg: hexColorSchema.optional(),
+    stepNumberText: hexColorSchema.optional(),
+    stepTitle: hexColorSchema.optional(),
+    stepDescription: hexColorSchema.optional(),
+    divider: hexColorSchema.optional(),
+    accent: hexColorSchema.optional(),
+    ctaBg: hexColorSchema.optional(),
+    ctaText: hexColorSchema.optional(),
+  }).optional(),
+  expectedVersion: Joi.number().integer().min(1).allow(null).optional(),
 });
 
 const bannerMessageValidation = Joi.object({
@@ -268,6 +381,7 @@ const bannerMessageValidation = Joi.object({
   icon: Joi.string().max(100).allow("").default("Sparkles"),
   linkUrl: Joi.string().max(500).allow("").default(""),
   enabled: Joi.boolean().default(true),
+  expectedVersion: Joi.number().integer().min(1).allow(null).optional(),
 });
 
 export const updateAnnouncementBannerValidation = Joi.object({

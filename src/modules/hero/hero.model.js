@@ -117,6 +117,8 @@ const buttonStyleSchema = new mongoose.Schema(
     bg: { type: String, default: "", trim: true },
     text: { type: String, default: "", trim: true },
     border: { type: String, default: "", trim: true },
+    borderWidth: { type: Number, default: 1, min: 0, max: 6 },
+    borderStyle: { type: String, enum: ["none", "solid", "dashed", "dotted"], default: "solid" },
     hoverBg: { type: String, default: "", trim: true },
     hoverText: { type: String, default: "", trim: true },
   },
@@ -131,6 +133,8 @@ const buttonsSchema = new mongoose.Schema(
         bg: "#111827",
         text: "#FFFFFF",
         border: "#111827",
+        borderWidth: 1,
+        borderStyle: "solid",
         hoverBg: "#1F2937",
         hoverText: "#FFFFFF",
       }),
@@ -141,6 +145,8 @@ const buttonsSchema = new mongoose.Schema(
         bg: "#FFFFFF00",
         text: "#1F2937",
         border: "#D1D5DB",
+        borderWidth: 1,
+        borderStyle: "solid",
         hoverBg: "#FFFFFF",
         hoverText: "#111827",
       }),
@@ -156,9 +162,16 @@ const spacingSchema = new mongoose.Schema(
   {
     minHeightDesktop: { type: Number, default: 80, min: 40, max: 100 },
     minHeightMobile: { type: Number, default: 80, min: 40, max: 100 },
+    contentWidth: { type: Number, default: 100, min: 40, max: 100 },
     contentMaxWidth: { type: Number, default: 750, min: 320, max: 1200 },
     paddingYDesktop: { type: Number, default: 96, min: 16, max: 200 },
     paddingYMobile: { type: Number, default: 64, min: 16, max: 160 },
+    paddingTopDesktop: { type: Number, default: 96, min: 0, max: 300 },
+    paddingBottomDesktop: { type: Number, default: 96, min: 0, max: 300 },
+    paddingTopTablet: { type: Number, default: 80, min: 0, max: 300 },
+    paddingBottomTablet: { type: Number, default: 80, min: 0, max: 300 },
+    paddingTopMobile: { type: Number, default: 64, min: 0, max: 300 },
+    paddingBottomMobile: { type: Number, default: 64, min: 0, max: 300 },
     contentGap: { type: Number, default: 24, min: 8, max: 64 },
   },
   { _id: false }
@@ -183,10 +196,52 @@ const overlaySchema = new mongoose.Schema(
   { _id: false }
 );
 
+const positionViewportSchema = new mongoose.Schema(
+  {
+    horizontal: { type: String, enum: ["left", "center", "right", "custom"], default: "left" },
+    vertical: { type: String, enum: ["top", "center", "bottom", "custom"], default: "center" },
+    offsetX: { type: Number, default: 0, min: -35, max: 35 },
+    offsetY: { type: Number, default: 0, min: -35, max: 35 },
+    edgePaddingX: { type: Number, default: 0, min: 0, max: 160 },
+  },
+  { _id: false }
+);
+
 const layoutSchema = new mongoose.Schema(
   {
     textAlign: { type: String, enum: ["left", "center", "right"], default: "left" },
     verticalAlign: { type: String, enum: ["top", "center", "bottom"], default: "center" },
+    position: {
+      type: new mongoose.Schema(
+        {
+          desktop: {
+            type: positionViewportSchema,
+            default: () => ({
+              horizontal: "left",
+              vertical: "center",
+              offsetX: 0,
+              offsetY: 0,
+              edgePaddingX: 0,
+            }),
+          },
+          mobile: {
+            type: positionViewportSchema,
+            default: () => ({
+              horizontal: "left",
+              vertical: "center",
+              offsetX: 0,
+              offsetY: 0,
+              edgePaddingX: 0,
+            }),
+          },
+        },
+        { _id: false }
+      ),
+      default: () => ({
+        desktop: { horizontal: "left", vertical: "center", offsetX: 0, offsetY: 0, edgePaddingX: 0 },
+        mobile: { horizontal: "left", vertical: "center", offsetX: 0, offsetY: 0, edgePaddingX: 0 },
+      }),
+    },
   },
   { _id: false }
 );
@@ -284,6 +339,285 @@ const howItWorksSchema = new mongoose.Schema(
         muted: true,
         loop: true,
         controls: true,
+      }),
+    },
+  },
+  { _id: false }
+);
+
+export const DEFAULT_HOW_IT_WORKS_PAGE_STEPS = [
+  {
+    title: "Choose Your Shell",
+    description: "Pick the shell that feels most like you.",
+    icon: "Sparkles",
+    imageUrl: "/how-it-works/shell.webp",
+    bgColor: "#F2EBDD",
+    iconColor: "#182235",
+    order: 1,
+    enabled: true,
+  },
+  {
+    title: "Make It Meaningful",
+    description: "Add a personal message or enjoy daily inspiration.",
+    icon: "Heart",
+    imageUrl: "/how-it-works/message2.webp",
+    bgColor: "#F2EBDD",
+    iconColor: "#182235",
+    order: 2,
+    enabled: true,
+  },
+  {
+    title: "Scan & Discover",
+    description: "Reveal inspiration, save favorites, and reflect anytime you need it.",
+    icon: "ScanLine",
+    imageUrl: "/how-it-works/scan.webp",
+    bgColor: "#F2EBDD",
+    iconColor: "#182235",
+    order: 3,
+    enabled: true,
+  },
+];
+
+const howItWorksPageStepSchema = new mongoose.Schema(
+  {
+    title: { type: String, default: "", trim: true },
+    description: { type: String, default: "", trim: true },
+    icon: { type: String, default: "Sparkles", trim: true },
+    imageUrl: { type: String, default: "", trim: true },
+    bgColor: { type: String, default: "#F2EBDD", trim: true },
+    iconColor: { type: String, default: "#182235", trim: true },
+    order: { type: Number, default: 0 },
+    enabled: { type: Boolean, default: true },
+  },
+  { _id: false }
+);
+
+const howItWorksPageSchema = new mongoose.Schema(
+  {
+    enabled: { type: Boolean, default: true },
+    eyebrow: { type: String, default: "", trim: true },
+    heading: { type: String, default: "How It Works", trim: true },
+    subheading: {
+      type: String,
+      default: "Three simple steps to carry inspiration with you, always.",
+      trim: true,
+    },
+    cta: {
+      type: new mongoose.Schema(
+        {
+          enabled: { type: Boolean, default: true },
+          label: { type: String, default: "Explore Our Collection", trim: true },
+          href: { type: String, default: "/shop", trim: true },
+        },
+        { _id: false }
+      ),
+      default: () => ({
+        enabled: true,
+        label: "Explore Our Collection",
+        href: "/shop",
+      }),
+    },
+    steps: {
+      type: [howItWorksPageStepSchema],
+      default: () => DEFAULT_HOW_IT_WORKS_PAGE_STEPS,
+    },
+    layout: {
+      type: new mongoose.Schema(
+        {
+          maxWidth: { type: Number, default: 1600, min: 800, max: 1800 },
+          paddingYDesktop: { type: Number, default: 48, min: 0, max: 200 },
+          paddingYMobile: { type: Number, default: 48, min: 0, max: 160 },
+          stepGap: { type: Number, default: 48, min: 12, max: 96 },
+          showConnectors: { type: Boolean, default: true },
+          showHeartDivider: { type: Boolean, default: true },
+          imageSizeDesktop: { type: Number, default: 320, min: 140, max: 440 },
+          imageSizeMobile: { type: Number, default: 240, min: 120, max: 340 },
+        },
+        { _id: false }
+      ),
+      default: () => ({
+        maxWidth: 1600,
+        paddingYDesktop: 48,
+        paddingYMobile: 48,
+        stepGap: 48,
+        showConnectors: true,
+        showHeartDivider: true,
+        imageSizeDesktop: 320,
+        imageSizeMobile: 240,
+      }),
+    },
+    typography: {
+      type: new mongoose.Schema(
+        {
+          fontFamily: { type: String, enum: ["inter", "playfair", "cormorant"], default: "inter" },
+          headingSizeDesktop: { type: String, enum: ["md", "lg", "xl", "2xl"], default: "xl" },
+          headingSizeMobile: { type: String, enum: ["sm", "md", "lg", "xl"], default: "lg" },
+          headingWeight: { type: String, enum: ["normal", "medium", "semibold", "bold"], default: "normal" },
+        },
+        { _id: false }
+      ),
+      default: () => ({
+        fontFamily: "inter",
+        headingSizeDesktop: "xl",
+        headingSizeMobile: "lg",
+        headingWeight: "normal",
+      }),
+    },
+    colors: {
+      type: new mongoose.Schema(
+        {
+          pageBg: { type: String, default: "#F8F6F2", trim: true },
+          heading: { type: String, default: "#182235", trim: true },
+          subheading: { type: String, default: "#737373", trim: true },
+          stepNumberBg: { type: String, default: "#F2EBDD", trim: true },
+          stepNumberText: { type: String, default: "#1D2433", trim: true },
+          stepTitle: { type: String, default: "#182235", trim: true },
+          stepDescription: { type: String, default: "#6D6D6D", trim: true },
+          divider: { type: String, default: "#ECE6DA", trim: true },
+          accent: { type: String, default: "#C9A86A", trim: true },
+          ctaBg: { type: String, default: "#0D1B33", trim: true },
+          ctaText: { type: String, default: "#FFFFFF", trim: true },
+        },
+        { _id: false }
+      ),
+      default: () => ({
+        pageBg: "#F8F6F2",
+        heading: "#182235",
+        subheading: "#737373",
+        stepNumberBg: "#F2EBDD",
+        stepNumberText: "#1D2433",
+        stepTitle: "#182235",
+        stepDescription: "#6D6D6D",
+        divider: "#ECE6DA",
+        accent: "#C9A86A",
+        ctaBg: "#0D1B33",
+        ctaText: "#FFFFFF",
+      }),
+    },
+  },
+  { _id: false }
+);
+
+const shopHeroSchema = new mongoose.Schema(
+  {
+    enabled: { type: Boolean, default: true },
+    imageUrl: { type: String, default: "", trim: true },
+    publicId: { type: String, default: "", trim: true },
+    mediaType: { type: String, enum: ["image", "video"], default: "image" },
+    desktopMedia: {
+      type: mediaAssetSchema,
+      default: () => ({ url: "", publicId: "", posterUrl: "", alt: "", objectFit: "cover", objectPosition: "center" }),
+    },
+    mobileMedia: {
+      type: mediaAssetSchema,
+      default: () => ({ url: "", publicId: "", posterUrl: "", alt: "", objectFit: "cover", objectPosition: "center" }),
+    },
+    videoUrl: { type: String, default: "", trim: true },
+    posterUrl: { type: String, default: "", trim: true },
+    videoPlayback: {
+      type: new mongoose.Schema(
+        {
+          autoplay: { type: Boolean, default: false },
+          muted: { type: Boolean, default: true },
+          loop: { type: Boolean, default: true },
+          controls: { type: Boolean, default: true },
+        },
+        { _id: false }
+      ),
+      default: () => ({ autoplay: false, muted: true, loop: true, controls: true }),
+    },
+    headline: { type: String, default: "", trim: true },
+    description: { type: String, default: "", trim: true },
+    cta: {
+      type: new mongoose.Schema(
+        {
+          enabled: { type: Boolean, default: false },
+          label: { type: String, default: "", trim: true },
+          href: { type: String, default: "/shop", trim: true },
+        },
+        { _id: false }
+      ),
+      default: () => ({ enabled: false, label: "", href: "/shop" }),
+    },
+    overlay: {
+      type: overlaySchema,
+      default: () => ({ enabled: false, opacity: 0.4, color: "#000000" }),
+    },
+    contentAlign: {
+      type: String,
+      enum: ["left", "center", "right"],
+      default: "left",
+    },
+    verticalAlign: {
+      type: String,
+      enum: ["top", "center", "bottom"],
+      default: "center",
+    },
+    typography: {
+      type: new mongoose.Schema(
+        {
+          fontFamily: { type: String, enum: ["inter", "playfair", "cormorant"], default: "inter" },
+          headlineSizeDesktop: { type: String, enum: ["sm", "md", "lg", "xl"], default: "lg" },
+          headlineSizeMobile: { type: String, enum: ["xs", "sm", "md", "lg"], default: "md" },
+          headlineWeight: { type: String, enum: ["normal", "medium", "semibold", "bold"], default: "semibold" },
+          headlineLineHeight: { type: String, enum: ["tight", "snug", "normal", "relaxed"], default: "tight" },
+          descriptionSizeDesktop: { type: String, enum: ["xs", "sm", "md", "lg"], default: "sm" },
+          descriptionSizeMobile: { type: String, enum: ["xs", "sm", "md"], default: "xs" },
+          descriptionLineHeight: { type: String, enum: ["normal", "relaxed", "loose"], default: "relaxed" },
+        },
+        { _id: false }
+      ),
+      default: () => ({
+        fontFamily: "inter",
+        headlineSizeDesktop: "lg",
+        headlineSizeMobile: "md",
+        headlineWeight: "semibold",
+        headlineLineHeight: "tight",
+        descriptionSizeDesktop: "sm",
+        descriptionSizeMobile: "xs",
+        descriptionLineHeight: "relaxed",
+      }),
+    },
+    colors: {
+      type: new mongoose.Schema(
+        {
+          sectionBg: { type: String, default: "#2E2A24", trim: true },
+          headline: { type: String, default: "#FFFFFF", trim: true },
+          description: { type: String, default: "#F3F4F6", trim: true },
+          ctaBg: { type: String, default: "#FFFFFF", trim: true },
+          ctaText: { type: String, default: "#111827", trim: true },
+          ctaBorder: { type: String, default: "#FFFFFF", trim: true },
+        },
+        { _id: false }
+      ),
+      default: () => ({
+        sectionBg: "#2E2A24",
+        headline: "#FFFFFF",
+        description: "#F3F4F6",
+        ctaBg: "#FFFFFF",
+        ctaText: "#111827",
+        ctaBorder: "#FFFFFF",
+      }),
+    },
+    layout: {
+      type: new mongoose.Schema(
+        {
+          heightDesktop: { type: Number, default: 240, min: 140, max: 600 },
+          heightTablet: { type: Number, default: 224, min: 140, max: 520 },
+          heightMobile: { type: Number, default: 208, min: 120, max: 480 },
+          contentMaxWidth: { type: Number, default: 640, min: 280, max: 1200 },
+          paddingYDesktop: { type: Number, default: 32, min: 0, max: 160 },
+          paddingYMobile: { type: Number, default: 24, min: 0, max: 120 },
+        },
+        { _id: false }
+      ),
+      default: () => ({
+        heightDesktop: 240,
+        heightTablet: 224,
+        heightMobile: 208,
+        contentMaxWidth: 640,
+        paddingYDesktop: 32,
+        paddingYMobile: 24,
       }),
     },
   },
@@ -440,67 +774,16 @@ const heroSectionSchema = new mongoose.Schema(
     },
 
     shopHero: {
-      type: new mongoose.Schema(
-        {
-          imageUrl: { type: String, default: "", trim: true },
-          publicId: { type: String, default: "", trim: true },
-          mediaType: { type: String, enum: ["image", "video"], default: "image" },
-          desktopMedia: {
-            type: mediaAssetSchema,
-            default: () => ({ url: "", publicId: "", posterUrl: "", alt: "" }),
-          },
-          mobileMedia: {
-            type: mediaAssetSchema,
-            default: () => ({ url: "", publicId: "", posterUrl: "", alt: "" }),
-          },
-          videoUrl: { type: String, default: "", trim: true },
-          posterUrl: { type: String, default: "", trim: true },
-          headline: { type: String, default: "", trim: true },
-          description: { type: String, default: "", trim: true },
-          cta: {
-            type: new mongoose.Schema(
-              {
-                enabled: { type: Boolean, default: false },
-                label: { type: String, default: "", trim: true },
-                href: { type: String, default: "/shop", trim: true },
-              },
-              { _id: false }
-            ),
-            default: () => ({ enabled: false, label: "", href: "/shop" }),
-          },
-          overlay: {
-            type: overlaySchema,
-            default: () => ({ enabled: false, opacity: 0.4, color: "#000000" }),
-          },
-          contentAlign: {
-            type: String,
-            enum: ["left", "center", "right"],
-            default: "left",
-          },
-          verticalAlign: {
-            type: String,
-            enum: ["top", "center", "bottom"],
-            default: "center",
-          },
-        },
-        { _id: false }
-      ),
-      default: () => ({
-        imageUrl: "",
-        publicId: "",
-        mediaType: "image",
-        desktopMedia: { url: "", publicId: "", posterUrl: "", alt: "" },
-        mobileMedia: { url: "", publicId: "", posterUrl: "", alt: "" },
-        videoUrl: "",
-        posterUrl: "",
-        headline: "",
-        description: "",
-        cta: { enabled: false, label: "", href: "/shop" },
-        overlay: { enabled: false, opacity: 0.4, color: "#000000" },
-        contentAlign: "left",
-        verticalAlign: "center",
-      }),
+      type: shopHeroSchema,
+      default: () => ({}),
     },
+
+    // Phase 4B: Isolated Shop Banner Draft & Publish workflow
+    shopHeroDraft: { type: shopHeroSchema, default: null },
+    shopHeroHasUnpublishedChanges: { type: Boolean, default: false },
+    shopHeroDraftUpdatedAt: { type: Date, default: null },
+    shopHeroPublishedAt: { type: Date, default: null },
+    shopHeroVersion: { type: Number, default: 1 },
 
     announcementBanner: {
       type: new mongoose.Schema(
@@ -616,6 +899,21 @@ const heroSectionSchema = new mongoose.Schema(
       ],
       default: [],
     },
+
+    // Phase 3A: Isolated How It Works Draft & Publish workflow
+    howItWorksDraft: { type: howItWorksSchema, default: null },
+    howItWorksHasUnpublishedChanges: { type: Boolean, default: false },
+    howItWorksDraftUpdatedAt: { type: Date, default: null },
+    howItWorksPublishedAt: { type: Date, default: null },
+    howItWorksVersion: { type: Number, default: 1 },
+
+    // Independent Dedicated /how-it-works Page CMS (completely isolated from Homepage howItWorks)
+    howItWorksPage: { type: howItWorksPageSchema, default: () => ({}) },
+    howItWorksPageDraft: { type: howItWorksPageSchema, default: null },
+    howItWorksPageHasUnpublishedChanges: { type: Boolean, default: false },
+    howItWorksPageDraftUpdatedAt: { type: Date, default: null },
+    howItWorksPagePublishedAt: { type: Date, default: null },
+    howItWorksPageVersion: { type: Number, default: 1 },
 
     updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
   },
