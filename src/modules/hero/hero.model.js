@@ -166,6 +166,12 @@ const spacingSchema = new mongoose.Schema(
     contentMaxWidth: { type: Number, default: 750, min: 320, max: 1200 },
     paddingYDesktop: { type: Number, default: 96, min: 16, max: 200 },
     paddingYMobile: { type: Number, default: 64, min: 16, max: 160 },
+    paddingTopDesktop: { type: Number, default: 96, min: 0, max: 300 },
+    paddingBottomDesktop: { type: Number, default: 96, min: 0, max: 300 },
+    paddingTopTablet: { type: Number, default: 80, min: 0, max: 300 },
+    paddingBottomTablet: { type: Number, default: 80, min: 0, max: 300 },
+    paddingTopMobile: { type: Number, default: 64, min: 0, max: 300 },
+    paddingBottomMobile: { type: Number, default: 64, min: 0, max: 300 },
     contentGap: { type: Number, default: 24, min: 8, max: 64 },
   },
   { _id: false }

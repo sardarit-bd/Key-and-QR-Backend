@@ -629,3 +629,71 @@ test("Phase C3.2 Repository: Partial draft save preserves desktop position when 
     }
   );
 });
+
+
+// ============================================================================
+// Phase C3.4: Responsive Top & Bottom Spacing Controls Tests
+// ============================================================================
+
+test("Phase C3.4 Validation: Accepts independent desktop/tablet/mobile top & bottom spacing (0–300px) and rejects out-of-bounds", () => {
+  const { error } = updateHeroValidation.validate({
+    spacing: {
+      paddingTopDesktop: 120,
+      paddingBottomDesktop: 48,
+      paddingTopTablet: 96,
+      paddingBottomTablet: 64,
+      paddingTopMobile: 32,
+      paddingBottomMobile: 24,
+    },
+  });
+  assert.equal(error, undefined);
+
+  assert.ok(updateHeroValidation.validate({ spacing: { paddingTopDesktop: 350 } }).error);
+  assert.ok(updateHeroValidation.validate({ spacing: { paddingBottomTablet: -5 } }).error);
+  assert.ok(updateHeroValidation.validate({ spacing: { paddingTopMobile: 400 } }).error);
+});
+
+test("Phase C3.4 Repository: Partial spacing draft update preserves untouched viewports", async () => {
+  const existingDoc = {
+    _id: "hero-1",
+    key: "homepage-hero",
+    spacing: {
+      paddingTopDesktop: 120,
+      paddingBottomDesktop: 80,
+      paddingTopTablet: 80,
+      paddingBottomTablet: 80,
+      paddingTopMobile: 64,
+      paddingBottomMobile: 64,
+    },
+    draft: null,
+    hasUnpublishedChanges: false,
+    version: 1,
+  };
+  let capturedDraftUpdate = null;
+
+  await withPatched(
+    [
+      [Hero, "findOne", () => ({ populate: async () => existingDoc })],
+      [
+        Hero,
+        "findOneAndUpdate",
+        (_filter, update) => {
+          capturedDraftUpdate = update;
+          return { populate: async () => ({ ...existingDoc, ...update.$set, version: 2 }) };
+        },
+      ],
+    ],
+    async () => {
+      await heroRepository.saveHeroDraft(
+        { spacing: { paddingTopMobile: 24, paddingBottomMobile: 40 } },
+        "admin-1",
+        1
+      );
+      assert.equal(capturedDraftUpdate.$set.draft.spacing.paddingTopDesktop, 120);
+      assert.equal(capturedDraftUpdate.$set.draft.spacing.paddingBottomDesktop, 80);
+      assert.equal(capturedDraftUpdate.$set.draft.spacing.paddingTopTablet, 80);
+      assert.equal(capturedDraftUpdate.$set.draft.spacing.paddingTopMobile, 24);
+      assert.equal(capturedDraftUpdate.$set.draft.spacing.paddingBottomMobile, 40);
+    }
+  );
+});

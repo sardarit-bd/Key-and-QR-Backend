@@ -96,6 +96,12 @@ const spacingValidation = Joi.object({
   contentMaxWidth: Joi.number().min(320).max(1200).optional(),
   paddingYDesktop: Joi.number().min(16).max(200).optional(),
   paddingYMobile: Joi.number().min(16).max(160).optional(),
+  paddingTopDesktop: Joi.number().min(0).max(300).optional(),
+  paddingBottomDesktop: Joi.number().min(0).max(300).optional(),
+  paddingTopTablet: Joi.number().min(0).max(300).optional(),
+  paddingBottomTablet: Joi.number().min(0).max(300).optional(),
+  paddingTopMobile: Joi.number().min(0).max(300).optional(),
+  paddingBottomMobile: Joi.number().min(0).max(300).optional(),
   contentGap: Joi.number().min(8).max(64).optional(),
 });
 
