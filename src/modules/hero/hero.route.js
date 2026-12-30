@@ -191,6 +191,43 @@ router.put(
   heroController.updateHeroContent
 );
 
+// Admin only — Shop Banner Draft, Publish & Reset workflow (Phase 4B)
+router.get(
+  "/shop-hero/draft",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  heroController.getShopHeroDraft
+);
+
+router.put(
+  "/shop-hero/draft",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  validateRequest(updateShopHeroValidation),
+  heroController.saveShopHeroDraft
+);
+
+router.post(
+  "/shop-hero/publish",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  heroController.publishShopHeroDraft
+);
+
+router.post(
+  "/shop-hero/draft/reset",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  heroController.resetShopHeroDraftToPublished
+);
+
+router.post(
+  "/shop-hero/draft/reset-defaults",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  heroController.resetShopHeroDraftToSystemDefaults
+);
+
 // Admin only — update shop hero image
 router.put(
   "/shop-hero",

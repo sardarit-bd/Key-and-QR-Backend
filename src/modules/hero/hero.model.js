@@ -498,6 +498,132 @@ const howItWorksPageSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const shopHeroSchema = new mongoose.Schema(
+  {
+    enabled: { type: Boolean, default: true },
+    imageUrl: { type: String, default: "", trim: true },
+    publicId: { type: String, default: "", trim: true },
+    mediaType: { type: String, enum: ["image", "video"], default: "image" },
+    desktopMedia: {
+      type: mediaAssetSchema,
+      default: () => ({ url: "", publicId: "", posterUrl: "", alt: "", objectFit: "cover", objectPosition: "center" }),
+    },
+    mobileMedia: {
+      type: mediaAssetSchema,
+      default: () => ({ url: "", publicId: "", posterUrl: "", alt: "", objectFit: "cover", objectPosition: "center" }),
+    },
+    videoUrl: { type: String, default: "", trim: true },
+    posterUrl: { type: String, default: "", trim: true },
+    videoPlayback: {
+      type: new mongoose.Schema(
+        {
+          autoplay: { type: Boolean, default: false },
+          muted: { type: Boolean, default: true },
+          loop: { type: Boolean, default: true },
+          controls: { type: Boolean, default: true },
+        },
+        { _id: false }
+      ),
+      default: () => ({ autoplay: false, muted: true, loop: true, controls: true }),
+    },
+    headline: { type: String, default: "", trim: true },
+    description: { type: String, default: "", trim: true },
+    cta: {
+      type: new mongoose.Schema(
+        {
+          enabled: { type: Boolean, default: false },
+          label: { type: String, default: "", trim: true },
+          href: { type: String, default: "/shop", trim: true },
+        },
+        { _id: false }
+      ),
+      default: () => ({ enabled: false, label: "", href: "/shop" }),
+    },
+    overlay: {
+      type: overlaySchema,
+      default: () => ({ enabled: false, opacity: 0.4, color: "#000000" }),
+    },
+    contentAlign: {
+      type: String,
+      enum: ["left", "center", "right"],
+      default: "left",
+    },
+    verticalAlign: {
+      type: String,
+      enum: ["top", "center", "bottom"],
+      default: "center",
+    },
+    typography: {
+      type: new mongoose.Schema(
+        {
+          fontFamily: { type: String, enum: ["inter", "playfair", "cormorant"], default: "inter" },
+          headlineSizeDesktop: { type: String, enum: ["sm", "md", "lg", "xl"], default: "lg" },
+          headlineSizeMobile: { type: String, enum: ["xs", "sm", "md", "lg"], default: "md" },
+          headlineWeight: { type: String, enum: ["normal", "medium", "semibold", "bold"], default: "semibold" },
+          headlineLineHeight: { type: String, enum: ["tight", "snug", "normal", "relaxed"], default: "tight" },
+          descriptionSizeDesktop: { type: String, enum: ["xs", "sm", "md", "lg"], default: "sm" },
+          descriptionSizeMobile: { type: String, enum: ["xs", "sm", "md"], default: "xs" },
+          descriptionLineHeight: { type: String, enum: ["normal", "relaxed", "loose"], default: "relaxed" },
+        },
+        { _id: false }
+      ),
+      default: () => ({
+        fontFamily: "inter",
+        headlineSizeDesktop: "lg",
+        headlineSizeMobile: "md",
+        headlineWeight: "semibold",
+        headlineLineHeight: "tight",
+        descriptionSizeDesktop: "sm",
+        descriptionSizeMobile: "xs",
+        descriptionLineHeight: "relaxed",
+      }),
+    },
+    colors: {
+      type: new mongoose.Schema(
+        {
+          sectionBg: { type: String, default: "#2E2A24", trim: true },
+          headline: { type: String, default: "#FFFFFF", trim: true },
+          description: { type: String, default: "#F3F4F6", trim: true },
+          ctaBg: { type: String, default: "#FFFFFF", trim: true },
+          ctaText: { type: String, default: "#111827", trim: true },
+          ctaBorder: { type: String, default: "#FFFFFF", trim: true },
+        },
+        { _id: false }
+      ),
+      default: () => ({
+        sectionBg: "#2E2A24",
+        headline: "#FFFFFF",
+        description: "#F3F4F6",
+        ctaBg: "#FFFFFF",
+        ctaText: "#111827",
+        ctaBorder: "#FFFFFF",
+      }),
+    },
+    layout: {
+      type: new mongoose.Schema(
+        {
+          heightDesktop: { type: Number, default: 240, min: 140, max: 600 },
+          heightTablet: { type: Number, default: 224, min: 140, max: 520 },
+          heightMobile: { type: Number, default: 208, min: 120, max: 480 },
+          contentMaxWidth: { type: Number, default: 640, min: 280, max: 1200 },
+          paddingYDesktop: { type: Number, default: 32, min: 0, max: 160 },
+          paddingYMobile: { type: Number, default: 24, min: 0, max: 120 },
+        },
+        { _id: false }
+      ),
+      default: () => ({
+        heightDesktop: 240,
+        heightTablet: 224,
+        heightMobile: 208,
+        contentMaxWidth: 640,
+        paddingYDesktop: 32,
+        paddingYMobile: 24,
+      }),
+    },
+  },
+  { _id: false }
+);
+
 const heroFeatureSchema = new mongoose.Schema(
   {
     icon: { type: String, default: "Sparkles", trim: true },
@@ -648,67 +774,16 @@ const heroSectionSchema = new mongoose.Schema(
     },
 
     shopHero: {
-      type: new mongoose.Schema(
-        {
-          imageUrl: { type: String, default: "", trim: true },
-          publicId: { type: String, default: "", trim: true },
-          mediaType: { type: String, enum: ["image", "video"], default: "image" },
-          desktopMedia: {
-            type: mediaAssetSchema,
-            default: () => ({ url: "", publicId: "", posterUrl: "", alt: "" }),
-          },
-          mobileMedia: {
-            type: mediaAssetSchema,
-            default: () => ({ url: "", publicId: "", posterUrl: "", alt: "" }),
-          },
-          videoUrl: { type: String, default: "", trim: true },
-          posterUrl: { type: String, default: "", trim: true },
-          headline: { type: String, default: "", trim: true },
-          description: { type: String, default: "", trim: true },
-          cta: {
-            type: new mongoose.Schema(
-              {
-                enabled: { type: Boolean, default: false },
-                label: { type: String, default: "", trim: true },
-                href: { type: String, default: "/shop", trim: true },
-              },
-              { _id: false }
-            ),
-            default: () => ({ enabled: false, label: "", href: "/shop" }),
-          },
-          overlay: {
-            type: overlaySchema,
-            default: () => ({ enabled: false, opacity: 0.4, color: "#000000" }),
-          },
-          contentAlign: {
-            type: String,
-            enum: ["left", "center", "right"],
-            default: "left",
-          },
-          verticalAlign: {
-            type: String,
-            enum: ["top", "center", "bottom"],
-            default: "center",
-          },
-        },
-        { _id: false }
-      ),
-      default: () => ({
-        imageUrl: "",
-        publicId: "",
-        mediaType: "image",
-        desktopMedia: { url: "", publicId: "", posterUrl: "", alt: "" },
-        mobileMedia: { url: "", publicId: "", posterUrl: "", alt: "" },
-        videoUrl: "",
-        posterUrl: "",
-        headline: "",
-        description: "",
-        cta: { enabled: false, label: "", href: "/shop" },
-        overlay: { enabled: false, opacity: 0.4, color: "#000000" },
-        contentAlign: "left",
-        verticalAlign: "center",
-      }),
+      type: shopHeroSchema,
+      default: () => ({}),
     },
+
+    // Phase 4B: Isolated Shop Banner Draft & Publish workflow
+    shopHeroDraft: { type: shopHeroSchema, default: null },
+    shopHeroHasUnpublishedChanges: { type: Boolean, default: false },
+    shopHeroDraftUpdatedAt: { type: Date, default: null },
+    shopHeroPublishedAt: { type: Date, default: null },
+    shopHeroVersion: { type: Number, default: 1 },
 
     announcementBanner: {
       type: new mongoose.Schema(

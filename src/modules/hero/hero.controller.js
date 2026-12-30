@@ -51,6 +51,58 @@ const updateShopHeroContent = catchAsync(async (req, res) => {
   });
 });
 
+const getShopHeroDraft = catchAsync(async (req, res) => {
+  const result = await heroService.getShopHeroDraft();
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Shop banner draft fetched successfully",
+    data: result,
+  });
+});
+
+const saveShopHeroDraft = catchAsync(async (req, res) => {
+  const expectedVersion = req.headers["x-hero-version"] ?? req.body?.expectedVersion ?? null;
+  const { expectedVersion: _ignored, ...payload } = req.body || {};
+  const result = await heroService.saveShopHeroDraft(payload, req.user.userId, expectedVersion);
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Shop banner draft saved successfully",
+    data: result,
+  });
+});
+
+const publishShopHeroDraft = catchAsync(async (req, res) => {
+  const result = await heroService.publishShopHeroDraft(req.user.userId);
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Shop banner published successfully",
+    data: result,
+  });
+});
+
+const resetShopHeroDraftToPublished = catchAsync(async (req, res) => {
+  const result = await heroService.resetShopHeroDraftToPublished(req.user.userId);
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Shop banner draft reset to published configuration",
+    data: result,
+  });
+});
+
+const resetShopHeroDraftToSystemDefaults = catchAsync(async (req, res) => {
+  const result = await heroService.resetShopHeroDraftToSystemDefaults(req.user.userId);
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Shop banner draft reset to system defaults",
+    data: result,
+  });
+});
+
 // Public: get announcement banner data
 const getAnnouncementBanner = catchAsync(async (req, res) => {
   const result = await heroService.getAnnouncementBanner();
@@ -310,6 +362,11 @@ export default {
   resetHeroDraftToSystemDefaults,
   getShopHeroContent,
   updateShopHeroContent,
+  getShopHeroDraft,
+  saveShopHeroDraft,
+  publishShopHeroDraft,
+  resetShopHeroDraftToPublished,
+  resetShopHeroDraftToSystemDefaults,
   getHowItWorks,
   updateHowItWorks,
   getHowItWorksDraft,

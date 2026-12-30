@@ -995,3 +995,127 @@ test("Dedicated How It Works Page: Public getHero excludes draft, howItWorksDraf
     }
   );
 });
+
+
+// ============================================================================
+// Phase 4B: Shop Banner CMS Backend Foundation Tests
+// ============================================================================
+
+test("Phase 4B Validation: Accepts Shop Banner visual config (typography, colors, layout, videoPlayback) and rejects invalid values", () => {
+  const { error } = updateShopHeroValidation.validate({
+    enabled: true,
+    mediaType: "video",
+    videoUrl: "https://res.cloudinary.com/demo/video/upload/v1/shop.mp4",
+    posterUrl: "https://res.cloudinary.com/demo/image/upload/v1/poster.jpg",
+    videoPlayback: { autoplay: true, muted: true, loop: true, controls: false },
+    headline: "Spring Collection",
+    description: "Limited edition charms",
+    cta: { enabled: true, label: "Shop Now", href: "/shop" },
+    overlay: { enabled: true, opacity: 0.5, color: "#000000" },
+    typography: { fontFamily: "playfair", headlineSizeDesktop: "xl", headlineWeight: "bold" },
+    colors: { sectionBg: "#2E2A24", headline: "#FFFFFF", ctaBg: "#C8A06B", ctaText: "#111827" },
+    layout: { heightDesktop: 280, heightTablet: 240, heightMobile: 200, contentMaxWidth: 700 },
+  });
+  assert.equal(error, undefined);
+
+  assert.ok(updateShopHeroValidation.validate({ colors: { headline: "not-hex" } }).error);
+  assert.ok(updateShopHeroValidation.validate({ layout: { heightDesktop: 999 } }).error);
+  assert.ok(updateShopHeroValidation.validate({ typography: { fontFamily: "comic-sans" } }).error);
+});
+
+test("Phase 4B Repository: Shop Banner draft isolation, legacy image fallback, 409 conflict, publish, reset draft & reset defaults", async () => {
+  const existingDoc = {
+    _id: "hero-1",
+    key: "homepage-hero",
+    imageUrl: "https://res.cloudinary.com/demo/image/upload/v1/legacy-shop.jpg",
+    shopHero: {
+      imageUrl: "https://res.cloudinary.com/demo/image/upload/v1/legacy-shop.jpg",
+      headline: "Live Shop Headline",
+    },
+    shopHeroDraft: null,
+    shopHeroHasUnpublishedChanges: false,
+    shopHeroVersion: 3,
+  };
+  let capturedUpdate = null;
+
+  await withPatched(
+    [
+      [Hero, "findOne", () => ({ populate: async () => existingDoc })],
+      [
+        Hero,
+        "findOneAndUpdate",
+        (_filter, update) => {
+          capturedUpdate = update;
+          return {
+            populate: async () => ({
+              ...existingDoc,
+              ...update.$set,
+              shopHeroVersion: 4,
+            }),
+          };
+        },
+      ],
+    ],
+    async () => {
+      // Legacy imageUrl normalizes into desktopMedia.url
+      const initial = await heroRepository.getShopHeroDraft();
+      assert.equal(initial.published.desktopMedia.url, "https://res.cloudinary.com/demo/image/upload/v1/legacy-shop.jpg");
+
+      // Stale version returns 409
+      await assert.rejects(
+        () => heroRepository.saveShopHeroDraft({ headline: "Stale" }, "admin-1", 1),
+        (err) => err.statusCode === 409
+      );
+
+      // Save draft does not overwrite live shopHero or other Hero CMS configs
+      const saved = await heroRepository.saveShopHeroDraft(
+        { headline: "Draft Shop Headline", colors: { ctaBg: "#C8A06B" } },
+        "admin-1",
+        3
+      );
+      assert.equal(capturedUpdate.$set.shopHero, undefined);
+      assert.equal(capturedUpdate.$set.draft, undefined);
+      assert.equal(capturedUpdate.$set.howItWorksDraft, undefined);
+      assert.equal(capturedUpdate.$set.shopHeroDraft.headline, "Draft Shop Headline");
+      assert.equal(capturedUpdate.$set.shopHeroDraft.colors.ctaBg, "#C8A06B");
+      assert.equal(saved.published.headline, "Live Shop Headline");
+
+      // Publish promotes draft to live shopHero and clears shopHeroDraft
+      existingDoc.shopHeroDraft = capturedUpdate.$set.shopHeroDraft;
+      const published = await heroRepository.publishShopHeroDraft("admin-1");
+      assert.equal(capturedUpdate.$set.shopHero.headline, "Draft Shop Headline");
+      assert.equal(capturedUpdate.$set.shopHeroDraft, null);
+      assert.equal(capturedUpdate.$set.shopHeroHasUnpublishedChanges, false);
+      assert.ok(capturedUpdate.$set.shopHeroPublishedAt instanceof Date);
+      assert.equal(published.hasUnpublishedChanges, false);
+
+      // Reset defaults writes factory defaults to draft only
+      const defaultsRes = await heroRepository.resetShopHeroDraftToSystemDefaults("admin-1");
+      assert.equal(capturedUpdate.$set.shopHero, undefined);
+      assert.equal(capturedUpdate.$set.shopHeroDraft.headline, "");
+      assert.equal(defaultsRes.hasUnpublishedChanges, true);
+    }
+  );
+});
+
+test("Phase 4B: Public getHero excludes shopHeroDraft alongside all other drafts", async () => {
+  let capturedSelect = null;
+  await withPatched(
+    [
+      [
+        Hero,
+        "findOne",
+        () => ({
+          select: (sel) => {
+            capturedSelect = sel;
+            return { populate: async () => ({ key: "homepage-hero" }) };
+          },
+        }),
+      ],
+    ],
+    async () => {
+      await heroRepository.getHero();
+      assert.match(capturedSelect, /-shopHeroDraft/);
+    }
+  );
+});

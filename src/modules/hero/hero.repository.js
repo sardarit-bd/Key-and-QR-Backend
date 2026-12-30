@@ -139,7 +139,7 @@ const mergeHeroConfig = (base, patch) => {
 
 const getHero = async () => {
   let hero = await Hero.findOne({ key: HERO_KEY })
-    .select("-draft -howItWorksDraft -howItWorksPageDraft")
+    .select("-draft -howItWorksDraft -howItWorksPageDraft -shopHeroDraft")
     .populate("updatedBy", "name email");
   if (!hero) {
     hero = await Hero.create({ key: HERO_KEY });
@@ -1050,6 +1050,256 @@ const resetHowItWorksPageDraftToSystemDefaults = async (userId) => {
   };
 };
 
+const DEFAULT_SHOP_HERO = {
+  enabled: true,
+  imageUrl: "",
+  publicId: "",
+  mediaType: "image",
+  desktopMedia: { url: "", publicId: "", posterUrl: "", alt: "", objectFit: "cover", objectPosition: "center" },
+  mobileMedia: { url: "", publicId: "", posterUrl: "", alt: "", objectFit: "cover", objectPosition: "center" },
+  videoUrl: "",
+  posterUrl: "",
+  videoPlayback: { autoplay: false, muted: true, loop: true, controls: true },
+  headline: "",
+  description: "",
+  cta: { enabled: false, label: "", href: "/shop" },
+  overlay: { enabled: false, opacity: 0.4, color: "#000000" },
+  contentAlign: "left",
+  verticalAlign: "center",
+  typography: {
+    fontFamily: "inter",
+    headlineSizeDesktop: "lg",
+    headlineSizeMobile: "md",
+    headlineWeight: "semibold",
+    headlineLineHeight: "tight",
+    descriptionSizeDesktop: "sm",
+    descriptionSizeMobile: "xs",
+    descriptionLineHeight: "relaxed",
+  },
+  colors: {
+    sectionBg: "#2E2A24",
+    headline: "#FFFFFF",
+    description: "#F3F4F6",
+    ctaBg: "#FFFFFF",
+    ctaText: "#111827",
+    ctaBorder: "#FFFFFF",
+  },
+  layout: {
+    heightDesktop: 240,
+    heightTablet: 224,
+    heightMobile: 208,
+    contentMaxWidth: 640,
+    paddingYDesktop: 32,
+    paddingYMobile: 24,
+  },
+};
+
+const normalizeShopHeroSnapshot = (raw, legacyFallbackImageUrl = "") => {
+  const plain = toPlain(raw);
+  const imageUrl = plain.imageUrl || legacyFallbackImageUrl || "";
+  const publicId = plain.publicId || "";
+  const rawDesktop = toPlain(plain.desktopMedia);
+  const desktopMedia = {
+    ...DEFAULT_SHOP_HERO.desktopMedia,
+    ...rawDesktop,
+    url: rawDesktop.url || imageUrl,
+    publicId: rawDesktop.publicId || publicId,
+  };
+  return {
+    enabled: plain.enabled !== undefined ? Boolean(plain.enabled) : true,
+    imageUrl,
+    publicId,
+    mediaType: plain.mediaType === "video" ? "video" : "image",
+    desktopMedia,
+    mobileMedia: { ...DEFAULT_SHOP_HERO.mobileMedia, ...toPlain(plain.mobileMedia) },
+    videoUrl: plain.videoUrl || "",
+    posterUrl: plain.posterUrl || "",
+    videoPlayback: { ...DEFAULT_SHOP_HERO.videoPlayback, ...toPlain(plain.videoPlayback) },
+    headline: plain.headline || "",
+    description: plain.description || "",
+    cta: { ...DEFAULT_SHOP_HERO.cta, ...toPlain(plain.cta) },
+    overlay: { ...DEFAULT_SHOP_HERO.overlay, ...toPlain(plain.overlay) },
+    contentAlign: plain.contentAlign || "left",
+    verticalAlign: plain.verticalAlign || "center",
+    typography: { ...DEFAULT_SHOP_HERO.typography, ...toPlain(plain.typography) },
+    colors: { ...DEFAULT_SHOP_HERO.colors, ...toPlain(plain.colors) },
+    layout: { ...DEFAULT_SHOP_HERO.layout, ...toPlain(plain.layout) },
+  };
+};
+
+const mergeShopHeroConfig = (base, patch) => {
+  const prev = normalizeShopHeroSnapshot(base);
+  const next = {
+    ...prev,
+    ...patch,
+    ...(patch?.desktopMedia ? { desktopMedia: { ...prev.desktopMedia, ...patch.desktopMedia } } : {}),
+    ...(patch?.mobileMedia ? { mobileMedia: { ...prev.mobileMedia, ...patch.mobileMedia } } : {}),
+    ...(patch?.videoPlayback ? { videoPlayback: { ...prev.videoPlayback, ...patch.videoPlayback } } : {}),
+    ...(patch?.cta ? { cta: { ...prev.cta, ...patch.cta } } : {}),
+    ...(patch?.overlay ? { overlay: { ...prev.overlay, ...patch.overlay } } : {}),
+    ...(patch?.typography ? { typography: { ...prev.typography, ...patch.typography } } : {}),
+    ...(patch?.colors ? { colors: { ...prev.colors, ...patch.colors } } : {}),
+    ...(patch?.layout ? { layout: { ...prev.layout, ...patch.layout } } : {}),
+  };
+  return normalizeShopHeroSnapshot(next);
+};
+
+const getShopHeroDraft = async () => {
+  const hero = await getHeroFull();
+  const published = normalizeShopHeroSnapshot(hero.shopHero, hero.imageUrl || "");
+  const draft =
+    hero.shopHeroDraft && typeof hero.shopHeroDraft === "object"
+      ? mergeShopHeroConfig(published, hero.shopHeroDraft)
+      : published;
+
+  return {
+    draft,
+    published,
+    hasUnpublishedChanges: Boolean(hero.shopHeroHasUnpublishedChanges && hero.shopHeroDraft),
+    draftUpdatedAt: hero.shopHeroDraftUpdatedAt || null,
+    publishedAt: hero.shopHeroPublishedAt || hero.updatedAt || null,
+    version: hero.shopHeroVersion || 1,
+  };
+};
+
+const saveShopHeroDraft = async (payload, userId, expectedVersion = null) => {
+  const existing = await getHeroFull();
+  const currentVersion = existing.shopHeroVersion || 1;
+  if (
+    expectedVersion !== null &&
+    expectedVersion !== undefined &&
+    Number(expectedVersion) !== currentVersion
+  ) {
+    const err = new Error("Shop Banner draft has been modified by another session. Please reload.");
+    err.statusCode = 409;
+    throw err;
+  }
+
+  const published = normalizeShopHeroSnapshot(existing.shopHero, existing.imageUrl || "");
+  const base =
+    existing.shopHeroDraft && typeof existing.shopHeroDraft === "object"
+      ? mergeShopHeroConfig(published, existing.shopHeroDraft)
+      : published;
+  const nextDraft = mergeShopHeroConfig(base, payload);
+  const now = new Date();
+
+  const updated = await Hero.findOneAndUpdate(
+    { _id: existing._id },
+    {
+      $set: {
+        shopHeroDraft: nextDraft,
+        shopHeroHasUnpublishedChanges: true,
+        shopHeroDraftUpdatedAt: now,
+        updatedBy: userId,
+      },
+      $inc: { shopHeroVersion: 1 },
+    },
+    { returnDocument: "after", runValidators: true }
+  ).populate("updatedBy", "name email");
+
+  return {
+    draft: updated?.shopHeroDraft ? normalizeShopHeroSnapshot(updated.shopHeroDraft) : nextDraft,
+    published: normalizeShopHeroSnapshot(updated?.shopHero || existing.shopHero, existing.imageUrl || ""),
+    hasUnpublishedChanges: true,
+    draftUpdatedAt: updated?.shopHeroDraftUpdatedAt || now,
+    publishedAt: updated?.shopHeroPublishedAt || existing.shopHeroPublishedAt || null,
+    version: updated?.shopHeroVersion || currentVersion + 1,
+  };
+};
+
+const publishShopHeroDraft = async (userId) => {
+  const existing = await getHeroFull();
+  const publishedBase = normalizeShopHeroSnapshot(existing.shopHero, existing.imageUrl || "");
+  const toPublish =
+    existing.shopHeroDraft && typeof existing.shopHeroDraft === "object"
+      ? mergeShopHeroConfig(publishedBase, existing.shopHeroDraft)
+      : publishedBase;
+  const now = new Date();
+
+  const updated = await Hero.findOneAndUpdate(
+    { _id: existing._id },
+    {
+      $set: {
+        shopHero: toPublish,
+        imageUrl: toPublish.imageUrl || toPublish.desktopMedia?.url || "",
+        shopHeroDraft: null,
+        shopHeroHasUnpublishedChanges: false,
+        shopHeroDraftUpdatedAt: null,
+        shopHeroPublishedAt: now,
+        updatedBy: userId,
+      },
+      $inc: { shopHeroVersion: 1 },
+    },
+    { returnDocument: "after", runValidators: true }
+  ).populate("updatedBy", "name email");
+
+  const nextPublished = normalizeShopHeroSnapshot(updated?.shopHero || toPublish);
+  return {
+    draft: nextPublished,
+    published: nextPublished,
+    hasUnpublishedChanges: false,
+    draftUpdatedAt: null,
+    publishedAt: updated?.shopHeroPublishedAt || now,
+    version: updated?.shopHeroVersion || (existing.shopHeroVersion || 1) + 1,
+  };
+};
+
+const resetShopHeroDraftToPublished = async (userId) => {
+  const existing = await getHeroFull();
+  const updated = await Hero.findOneAndUpdate(
+    { _id: existing._id },
+    {
+      $set: {
+        shopHeroDraft: null,
+        shopHeroHasUnpublishedChanges: false,
+        shopHeroDraftUpdatedAt: null,
+        updatedBy: userId,
+      },
+      $inc: { shopHeroVersion: 1 },
+    },
+    { returnDocument: "after" }
+  ).populate("updatedBy", "name email");
+
+  const published = normalizeShopHeroSnapshot(updated?.shopHero || existing.shopHero, existing.imageUrl || "");
+  return {
+    draft: published,
+    published,
+    hasUnpublishedChanges: false,
+    draftUpdatedAt: null,
+    publishedAt: updated?.shopHeroPublishedAt || existing.shopHeroPublishedAt || null,
+    version: updated?.shopHeroVersion || (existing.shopHeroVersion || 1) + 1,
+  };
+};
+
+const resetShopHeroDraftToSystemDefaults = async (userId) => {
+  const existing = await getHeroFull();
+  const freshDefaults = normalizeShopHeroSnapshot(DEFAULT_SHOP_HERO);
+  const now = new Date();
+
+  const updated = await Hero.findOneAndUpdate(
+    { _id: existing._id },
+    {
+      $set: {
+        shopHeroDraft: freshDefaults,
+        shopHeroHasUnpublishedChanges: true,
+        shopHeroDraftUpdatedAt: now,
+        updatedBy: userId,
+      },
+      $inc: { shopHeroVersion: 1 },
+    },
+    { returnDocument: "after", runValidators: true }
+  ).populate("updatedBy", "name email");
+
+  return {
+    draft: updated?.shopHeroDraft ? normalizeShopHeroSnapshot(updated.shopHeroDraft) : freshDefaults,
+    published: normalizeShopHeroSnapshot(updated?.shopHero || existing.shopHero, existing.imageUrl || ""),
+    hasUnpublishedChanges: true,
+    draftUpdatedAt: updated?.shopHeroDraftUpdatedAt || now,
+    publishedAt: updated?.shopHeroPublishedAt || existing.shopHeroPublishedAt || null,
+    version: updated?.shopHeroVersion || (existing.shopHeroVersion || 1) + 1,
+  };
+};
+
 export default {
   getHero,
   updateHero,
@@ -1060,6 +1310,11 @@ export default {
   resetHeroDraftToSystemDefaults,
   getShopHero,
   updateShopHero,
+  getShopHeroDraft,
+  saveShopHeroDraft,
+  publishShopHeroDraft,
+  resetShopHeroDraftToPublished,
+  resetShopHeroDraftToSystemDefaults,
   getHowItWorks,
   updateHowItWorks,
   getHowItWorksDraft,

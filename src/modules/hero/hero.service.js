@@ -56,6 +56,26 @@ const updateShopHeroContent = async (payload, userId) => {
   return await heroRepository.updateShopHero(payload, userId);
 };
 
+const getShopHeroDraft = async () => {
+  return await heroRepository.getShopHeroDraft();
+};
+
+const saveShopHeroDraft = async (payload, userId, expectedVersion = null) => {
+  return await heroRepository.saveShopHeroDraft(payload, userId, expectedVersion);
+};
+
+const publishShopHeroDraft = async (userId) => {
+  return await heroRepository.publishShopHeroDraft(userId);
+};
+
+const resetShopHeroDraftToPublished = async (userId) => {
+  return await heroRepository.resetShopHeroDraftToPublished(userId);
+};
+
+const resetShopHeroDraftToSystemDefaults = async (userId) => {
+  return await heroRepository.resetShopHeroDraftToSystemDefaults(userId);
+};
+
 const getAnnouncementBanner = async () => {
   return await heroRepository.getAnnouncementBanner();
  };
@@ -154,6 +174,11 @@ export default {
   resetHeroDraftToSystemDefaults,
   getShopHeroContent,
   updateShopHeroContent,
+  getShopHeroDraft,
+  saveShopHeroDraft,
+  publishShopHeroDraft,
+  resetShopHeroDraftToPublished,
+  resetShopHeroDraftToSystemDefaults,
   getHowItWorks,
   updateHowItWorks,
   getHowItWorksDraft,
