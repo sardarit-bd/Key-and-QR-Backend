@@ -367,26 +367,11 @@ const updateHero = async (payload, userId) => {
 };
 
 /**
- * Get the Shop Hero data from the singleton hero document.
+ * Get the Shop Hero data from the singleton hero document (published only).
  */
 const getShopHero = async () => {
   const hero = await getHero();
-  const current = toPlain(hero.shopHero);
-  return {
-    imageUrl: current.imageUrl ?? hero.imageUrl ?? "",
-    publicId: current.publicId ?? "",
-    mediaType: current.mediaType || "image",
-    desktopMedia: current.desktopMedia || { url: "", publicId: "", posterUrl: "", alt: "" },
-    mobileMedia: current.mobileMedia || { url: "", publicId: "", posterUrl: "", alt: "" },
-    videoUrl: current.videoUrl || "",
-    posterUrl: current.posterUrl || "",
-    headline: current.headline || "",
-    description: current.description || "",
-    cta: current.cta || { enabled: false, label: "", href: "/shop" },
-    overlay: current.overlay || { enabled: false, opacity: 0.4, color: "#000000" },
-    contentAlign: current.contentAlign || "left",
-    verticalAlign: current.verticalAlign || "center",
-  };
+  return normalizeShopHeroSnapshot(hero.shopHero, hero.imageUrl || "");
 };
 
 /**
@@ -643,11 +628,12 @@ const normalizeHowItWorksSnapshot = (raw) => {
 
 const mergeHowItWorksConfig = (base, patch) => {
   const prev = normalizeHowItWorksSnapshot(base);
+  const plainPatch = toPlain(patch);
   const next = {
     ...prev,
-    ...patch,
-    ...(patch?.video && typeof patch.video === "object"
-      ? { video: { ...prev.video, ...patch.video } }
+    ...plainPatch,
+    ...(plainPatch?.video && typeof plainPatch.video === "object"
+      ? { video: { ...prev.video, ...toPlain(plainPatch.video) } }
       : {}),
   };
   return normalizeHowItWorksSnapshot(next);
@@ -875,13 +861,14 @@ const normalizeHowItWorksPageSnapshot = (raw) => {
 
 const mergeHowItWorksPageConfig = (base, patch) => {
   const prev = normalizeHowItWorksPageSnapshot(base);
+  const plainPatch = toPlain(patch);
   const next = {
     ...prev,
-    ...patch,
-    ...(patch?.cta ? { cta: { ...prev.cta, ...patch.cta } } : {}),
-    ...(patch?.layout ? { layout: { ...prev.layout, ...patch.layout } } : {}),
-    ...(patch?.typography ? { typography: { ...prev.typography, ...patch.typography } } : {}),
-    ...(patch?.colors ? { colors: { ...prev.colors, ...patch.colors } } : {}),
+    ...plainPatch,
+    ...(plainPatch?.cta ? { cta: { ...prev.cta, ...toPlain(plainPatch.cta) } } : {}),
+    ...(plainPatch?.layout ? { layout: { ...prev.layout, ...toPlain(plainPatch.layout) } } : {}),
+    ...(plainPatch?.typography ? { typography: { ...prev.typography, ...toPlain(plainPatch.typography) } } : {}),
+    ...(plainPatch?.colors ? { colors: { ...prev.colors, ...toPlain(plainPatch.colors) } } : {}),
   };
   return normalizeHowItWorksPageSnapshot(next);
 };
@@ -1129,17 +1116,18 @@ const normalizeShopHeroSnapshot = (raw, legacyFallbackImageUrl = "") => {
 
 const mergeShopHeroConfig = (base, patch) => {
   const prev = normalizeShopHeroSnapshot(base);
+  const plainPatch = toPlain(patch);
   const next = {
     ...prev,
-    ...patch,
-    ...(patch?.desktopMedia ? { desktopMedia: { ...prev.desktopMedia, ...patch.desktopMedia } } : {}),
-    ...(patch?.mobileMedia ? { mobileMedia: { ...prev.mobileMedia, ...patch.mobileMedia } } : {}),
-    ...(patch?.videoPlayback ? { videoPlayback: { ...prev.videoPlayback, ...patch.videoPlayback } } : {}),
-    ...(patch?.cta ? { cta: { ...prev.cta, ...patch.cta } } : {}),
-    ...(patch?.overlay ? { overlay: { ...prev.overlay, ...patch.overlay } } : {}),
-    ...(patch?.typography ? { typography: { ...prev.typography, ...patch.typography } } : {}),
-    ...(patch?.colors ? { colors: { ...prev.colors, ...patch.colors } } : {}),
-    ...(patch?.layout ? { layout: { ...prev.layout, ...patch.layout } } : {}),
+    ...plainPatch,
+    ...(plainPatch?.desktopMedia ? { desktopMedia: { ...prev.desktopMedia, ...toPlain(plainPatch.desktopMedia) } } : {}),
+    ...(plainPatch?.mobileMedia ? { mobileMedia: { ...prev.mobileMedia, ...toPlain(plainPatch.mobileMedia) } } : {}),
+    ...(plainPatch?.videoPlayback ? { videoPlayback: { ...prev.videoPlayback, ...toPlain(plainPatch.videoPlayback) } } : {}),
+    ...(plainPatch?.cta ? { cta: { ...prev.cta, ...toPlain(plainPatch.cta) } } : {}),
+    ...(plainPatch?.overlay ? { overlay: { ...prev.overlay, ...toPlain(plainPatch.overlay) } } : {}),
+    ...(plainPatch?.typography ? { typography: { ...prev.typography, ...toPlain(plainPatch.typography) } } : {}),
+    ...(plainPatch?.colors ? { colors: { ...prev.colors, ...toPlain(plainPatch.colors) } } : {}),
+    ...(plainPatch?.layout ? { layout: { ...prev.layout, ...toPlain(plainPatch.layout) } } : {}),
   };
   return normalizeShopHeroSnapshot(next);
 };

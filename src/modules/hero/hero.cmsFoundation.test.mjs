@@ -1119,3 +1119,102 @@ test("Phase 4B: Public getHero excludes shopHeroDraft alongside all other drafts
     }
   );
 });
+
+
+test("Shop Banner Bug Fix: Public getShopHero returns complete published config including colors, typography, layout, videoPlayback, and enabled", async () => {
+  const doc = {
+    key: "homepage-hero",
+    shopHero: {
+      enabled: true,
+      imageUrl: "https://res.cloudinary.com/demo/image/upload/v1/banner.jpg",
+      headline: "Spring Sale",
+      description: "Save 20% on all charms",
+      cta: { enabled: true, label: "Shop Now", href: "/shop" },
+      colors: { sectionBg: "#FAF9F7", headline: "#111827", description: "#374151", ctaBg: "#111827", ctaText: "#FFFFFF", ctaBorder: "#111827" },
+      typography: { fontFamily: "playfair", headlineSizeDesktop: "xl", headlineWeight: "bold" },
+      layout: { heightDesktop: 300, heightTablet: 260, heightMobile: 220, contentMaxWidth: 720 },
+      videoPlayback: { autoplay: true, muted: true, loop: true, controls: false },
+    },
+  };
+
+  await withPatched(
+    [
+      [
+        Hero,
+        "findOne",
+        () => ({
+          select: () => ({ populate: async () => doc }),
+        }),
+      ],
+    ],
+    async () => {
+      const pub = await heroRepository.getShopHero();
+      assert.equal(pub.enabled, true);
+      assert.equal(pub.headline, "Spring Sale");
+      assert.equal(pub.description, "Save 20% on all charms");
+      assert.equal(pub.colors.headline, "#111827");
+      assert.equal(pub.colors.description, "#374151");
+      assert.equal(pub.typography.fontFamily, "playfair");
+      assert.equal(pub.layout.heightDesktop, 300);
+      assert.equal(pub.videoPlayback.autoplay, true);
+    }
+  );
+});
+
+
+test("Critical Bug Fix: Publishing real Mongoose subdocument shopHeroDraft preserves headline, description, cta, colors, typography, and layout", async () => {
+  const realMongooseDoc = new Hero({
+    key: "homepage-hero",
+    shopHero: {
+      imageUrl: "https://res.cloudinary.com/demo/image/upload/v1/banner.jpg",
+      headline: "",
+      description: "",
+      cta: { enabled: false, label: "", href: "/shop" },
+    },
+    shopHeroDraft: {
+      enabled: true,
+      imageUrl: "https://res.cloudinary.com/demo/image/upload/v1/banner.jpg",
+      headline: "Spring Collection",
+      description: "Handcrafted shell charms",
+      cta: { enabled: true, label: "Shop Now", href: "/shop" },
+      colors: { sectionBg: "#FAF9F7", headline: "#111827", description: "#374151", ctaBg: "#111827", ctaText: "#FFFFFF", ctaBorder: "#111827" },
+      typography: { fontFamily: "playfair", headlineSizeDesktop: "xl", headlineWeight: "bold" },
+      layout: { heightDesktop: 280, heightTablet: 240, heightMobile: 208, contentMaxWidth: 680 },
+    },
+    shopHeroHasUnpublishedChanges: true,
+    shopHeroVersion: 2,
+  });
+
+  let capturedUpdate = null;
+
+  await withPatched(
+    [
+      [Hero, "findOne", () => ({ populate: async () => realMongooseDoc })],
+      [
+        Hero,
+        "findOneAndUpdate",
+        (_filter, update) => {
+          capturedUpdate = update;
+          return {
+            populate: async () => ({
+              ...realMongooseDoc.toObject(),
+              ...update.$set,
+              shopHeroVersion: 3,
+            }),
+          };
+        },
+      ],
+    ],
+    async () => {
+      const res = await heroRepository.publishShopHeroDraft("admin-1");
+      assert.equal(capturedUpdate.$set.shopHero.headline, "Spring Collection");
+      assert.equal(capturedUpdate.$set.shopHero.description, "Handcrafted shell charms");
+      assert.equal(capturedUpdate.$set.shopHero.cta.label, "Shop Now");
+      assert.equal(capturedUpdate.$set.shopHero.colors.headline, "#111827");
+      assert.equal(capturedUpdate.$set.shopHero.typography.fontFamily, "playfair");
+      assert.equal(capturedUpdate.$set.shopHero.layout.heightDesktop, 280);
+      assert.equal(res.published.headline, "Spring Collection");
+      assert.equal(res.published.description, "Handcrafted shell charms");
+    }
+  );
+});
