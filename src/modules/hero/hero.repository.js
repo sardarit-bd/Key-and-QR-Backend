@@ -135,7 +135,9 @@ const mergeHeroConfig = (base, patch) => {
 };
 
 const getHero = async () => {
-  let hero = await Hero.findOne({ key: HERO_KEY }).select("-draft").populate("updatedBy", "name email");
+  let hero = await Hero.findOne({ key: HERO_KEY })
+    .select("-draft -howItWorksDraft")
+    .populate("updatedBy", "name email");
   if (!hero) {
     hero = await Hero.create({ key: HERO_KEY });
   }
@@ -611,6 +613,198 @@ const updateReturnPolicy = async (payload, userId) => {
   };
 };
 
+const normalizeHowItWorksSnapshot = (raw) => {
+  const plain = toPlain(raw);
+  return {
+    enabled: plain.enabled !== undefined ? Boolean(plain.enabled) : DEFAULT_HOW_IT_WORKS.enabled,
+    mode: plain.mode === "video" ? "video" : "steps",
+    heading: plain.heading !== undefined ? plain.heading : DEFAULT_HOW_IT_WORKS.heading,
+    subheading: plain.subheading !== undefined ? plain.subheading : DEFAULT_HOW_IT_WORKS.subheading,
+    steps:
+      Array.isArray(plain.steps) && plain.steps.length > 0
+        ? plain.steps.map((s, idx) => ({
+            title: s.title || "",
+            description: s.description || "",
+            icon: s.icon || "Sparkles",
+            imageUrl: s.imageUrl || "",
+            order: s.order !== undefined ? Number(s.order) : idx + 1,
+            enabled: s.enabled !== undefined ? Boolean(s.enabled) : true,
+          }))
+        : DEFAULT_HOW_IT_WORKS.steps,
+    video: {
+      ...DEFAULT_HOW_IT_WORKS.video,
+      ...toPlain(plain.video),
+    },
+  };
+};
+
+const mergeHowItWorksConfig = (base, patch) => {
+  const prev = normalizeHowItWorksSnapshot(base);
+  const next = {
+    ...prev,
+    ...patch,
+    ...(patch?.video && typeof patch.video === "object"
+      ? { video: { ...prev.video, ...patch.video } }
+      : {}),
+  };
+  return normalizeHowItWorksSnapshot(next);
+};
+
+const getHowItWorksDraft = async () => {
+  const hero = await getHeroFull();
+  const published = normalizeHowItWorksSnapshot(hero.howItWorks);
+  const draft =
+    hero.howItWorksDraft && typeof hero.howItWorksDraft === "object"
+      ? mergeHowItWorksConfig(published, hero.howItWorksDraft)
+      : published;
+
+  return {
+    draft,
+    published,
+    hasUnpublishedChanges: Boolean(hero.howItWorksHasUnpublishedChanges && hero.howItWorksDraft),
+    draftUpdatedAt: hero.howItWorksDraftUpdatedAt || null,
+    publishedAt: hero.howItWorksPublishedAt || hero.updatedAt || null,
+    version: hero.howItWorksVersion || 1,
+  };
+};
+
+const saveHowItWorksDraft = async (payload, userId, expectedVersion = null) => {
+  const existing = await getHeroFull();
+  const currentVersion = existing.howItWorksVersion || 1;
+  if (
+    expectedVersion !== null &&
+    expectedVersion !== undefined &&
+    Number(expectedVersion) !== currentVersion
+  ) {
+    const err = new Error("How It Works draft has been modified by another session. Please reload.");
+    err.statusCode = 409;
+    throw err;
+  }
+
+  const published = normalizeHowItWorksSnapshot(existing.howItWorks);
+  const base =
+    existing.howItWorksDraft && typeof existing.howItWorksDraft === "object"
+      ? mergeHowItWorksConfig(published, existing.howItWorksDraft)
+      : published;
+  const nextDraft = mergeHowItWorksConfig(base, payload);
+  const now = new Date();
+
+  const updated = await Hero.findOneAndUpdate(
+    { _id: existing._id },
+    {
+      $set: {
+        howItWorksDraft: nextDraft,
+        howItWorksHasUnpublishedChanges: true,
+        howItWorksDraftUpdatedAt: now,
+        updatedBy: userId,
+      },
+      $inc: { howItWorksVersion: 1 },
+    },
+    { returnDocument: "after", runValidators: true }
+  ).populate("updatedBy", "name email");
+
+  return {
+    draft: updated?.howItWorksDraft ? normalizeHowItWorksSnapshot(updated.howItWorksDraft) : nextDraft,
+    published: normalizeHowItWorksSnapshot(updated?.howItWorks || existing.howItWorks),
+    hasUnpublishedChanges: true,
+    draftUpdatedAt: updated?.howItWorksDraftUpdatedAt || now,
+    publishedAt: updated?.howItWorksPublishedAt || existing.howItWorksPublishedAt || null,
+    version: updated?.howItWorksVersion || currentVersion + 1,
+  };
+};
+
+const publishHowItWorksDraft = async (userId) => {
+  const existing = await getHeroFull();
+  const publishedBase = normalizeHowItWorksSnapshot(existing.howItWorks);
+  const toPublish =
+    existing.howItWorksDraft && typeof existing.howItWorksDraft === "object"
+      ? mergeHowItWorksConfig(publishedBase, existing.howItWorksDraft)
+      : publishedBase;
+  const now = new Date();
+
+  const updated = await Hero.findOneAndUpdate(
+    { _id: existing._id },
+    {
+      $set: {
+        howItWorks: toPublish,
+        howItWorksDraft: null,
+        howItWorksHasUnpublishedChanges: false,
+        howItWorksDraftUpdatedAt: null,
+        howItWorksPublishedAt: now,
+        updatedBy: userId,
+      },
+      $inc: { howItWorksVersion: 1 },
+    },
+    { returnDocument: "after", runValidators: true }
+  ).populate("updatedBy", "name email");
+
+  const nextPublished = normalizeHowItWorksSnapshot(updated?.howItWorks || toPublish);
+  return {
+    draft: nextPublished,
+    published: nextPublished,
+    hasUnpublishedChanges: false,
+    draftUpdatedAt: null,
+    publishedAt: updated?.howItWorksPublishedAt || now,
+    version: updated?.howItWorksVersion || (existing.howItWorksVersion || 1) + 1,
+  };
+};
+
+const resetHowItWorksDraftToPublished = async (userId) => {
+  const existing = await getHeroFull();
+  const updated = await Hero.findOneAndUpdate(
+    { _id: existing._id },
+    {
+      $set: {
+        howItWorksDraft: null,
+        howItWorksHasUnpublishedChanges: false,
+        howItWorksDraftUpdatedAt: null,
+        updatedBy: userId,
+      },
+      $inc: { howItWorksVersion: 1 },
+    },
+    { returnDocument: "after" }
+  ).populate("updatedBy", "name email");
+
+  const published = normalizeHowItWorksSnapshot(updated?.howItWorks || existing.howItWorks);
+  return {
+    draft: published,
+    published,
+    hasUnpublishedChanges: false,
+    draftUpdatedAt: null,
+    publishedAt: updated?.howItWorksPublishedAt || existing.howItWorksPublishedAt || null,
+    version: updated?.howItWorksVersion || (existing.howItWorksVersion || 1) + 1,
+  };
+};
+
+const resetHowItWorksDraftToSystemDefaults = async (userId) => {
+  const existing = await getHeroFull();
+  const freshDefaults = normalizeHowItWorksSnapshot(DEFAULT_HOW_IT_WORKS);
+  const now = new Date();
+
+  const updated = await Hero.findOneAndUpdate(
+    { _id: existing._id },
+    {
+      $set: {
+        howItWorksDraft: freshDefaults,
+        howItWorksHasUnpublishedChanges: true,
+        howItWorksDraftUpdatedAt: now,
+        updatedBy: userId,
+      },
+      $inc: { howItWorksVersion: 1 },
+    },
+    { returnDocument: "after", runValidators: true }
+  ).populate("updatedBy", "name email");
+
+  return {
+    draft: updated?.howItWorksDraft ? normalizeHowItWorksSnapshot(updated.howItWorksDraft) : freshDefaults,
+    published: normalizeHowItWorksSnapshot(updated?.howItWorks || existing.howItWorks),
+    hasUnpublishedChanges: true,
+    draftUpdatedAt: updated?.howItWorksDraftUpdatedAt || now,
+    publishedAt: updated?.howItWorksPublishedAt || existing.howItWorksPublishedAt || null,
+    version: updated?.howItWorksVersion || (existing.howItWorksVersion || 1) + 1,
+  };
+};
+
 export default {
   getHero,
   updateHero,
@@ -623,6 +817,11 @@ export default {
   updateShopHero,
   getHowItWorks,
   updateHowItWorks,
+  getHowItWorksDraft,
+  saveHowItWorksDraft,
+  publishHowItWorksDraft,
+  resetHowItWorksDraftToPublished,
+  resetHowItWorksDraftToSystemDefaults,
   getAnnouncementBanner,
   updateAnnouncementBanner,
   getReturnPolicy,

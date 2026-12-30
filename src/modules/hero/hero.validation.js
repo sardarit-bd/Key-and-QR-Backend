@@ -279,6 +279,7 @@ export const updateHowItWorksValidation = Joi.object({
     loop: Joi.boolean().optional(),
     controls: Joi.boolean().optional(),
   }).optional(),
+  expectedVersion: Joi.number().integer().min(1).allow(null).optional(),
 });
 
 const bannerMessageValidation = Joi.object({

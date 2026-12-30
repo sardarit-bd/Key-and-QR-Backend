@@ -697,3 +697,204 @@ test("Phase C3.4 Repository: Partial spacing draft update preserves untouched vi
     }
   );
 });
+
+
+// ============================================================================
+// Phase 3A: How It Works CMS Draft, Publish, Reset & Isolation Tests
+// ============================================================================
+
+test("Phase 3A: Saving How It Works draft does NOT modify published howItWorks or Hero draft, and rejects stale version with 409", async () => {
+  const existingDoc = {
+    _id: "hero-1",
+    key: "homepage-hero",
+    title: "Live Hero Title",
+    draft: { title: "Unpublished Hero Draft" },
+    howItWorks: {
+      enabled: true,
+      mode: "steps",
+      heading: "Live How It Works",
+      subheading: "Live subheading",
+      steps: [{ title: "Scan", description: "Desc", icon: "ScanLine", imageUrl: "", order: 1, enabled: true }],
+      video: { url: "", publicId: "", posterUrl: "", autoplay: false, muted: true, loop: true, controls: true },
+    },
+    howItWorksDraft: null,
+    howItWorksHasUnpublishedChanges: false,
+    howItWorksVersion: 4,
+  };
+  let capturedUpdate = null;
+
+  await withPatched(
+    [
+      [Hero, "findOne", () => ({ populate: async () => existingDoc })],
+      [
+        Hero,
+        "findOneAndUpdate",
+        (_filter, update) => {
+          capturedUpdate = update;
+          return {
+            populate: async () => ({
+              ...existingDoc,
+              ...update.$set,
+              howItWorksVersion: 5,
+            }),
+          };
+        },
+      ],
+    ],
+    async () => {
+      // Stale version must throw 409
+      await assert.rejects(
+        () => heroRepository.saveHowItWorksDraft({ heading: "Stale" }, "admin-1", 2),
+        (err) => err.statusCode === 409
+      );
+
+      // Valid version saves draft without touching live howItWorks or Hero draft
+      const res = await heroRepository.saveHowItWorksDraft(
+        { mode: "video", heading: "Draft Video Heading", video: { url: "https://res.cloudinary.com/demo/video/upload/v1/demo.mp4" } },
+        "admin-1",
+        4
+      );
+      assert.equal(capturedUpdate.$set.howItWorks, undefined);
+      assert.equal(capturedUpdate.$set.draft, undefined);
+      assert.equal(capturedUpdate.$set.howItWorksDraft.mode, "video");
+      assert.equal(capturedUpdate.$set.howItWorksDraft.heading, "Draft Video Heading");
+      assert.equal(capturedUpdate.$set.howItWorksDraft.video.muted, true);
+      assert.equal(capturedUpdate.$set.howItWorksHasUnpublishedChanges, true);
+      assert.equal(res.published.heading, "Live How It Works");
+      assert.equal(res.draft.heading, "Draft Video Heading");
+      assert.equal(res.version, 5);
+    }
+  );
+});
+
+test("Phase 3A: Publishing How It Works draft promotes draft to live howItWorks, clears draft, and sets publishedAt", async () => {
+  const existingDoc = {
+    _id: "hero-1",
+    key: "homepage-hero",
+    howItWorks: {
+      enabled: true,
+      mode: "steps",
+      heading: "Old Live Heading",
+      subheading: "Sub",
+      steps: [{ title: "Scan", description: "Desc", icon: "ScanLine", imageUrl: "", order: 1, enabled: true }],
+      video: { url: "", publicId: "", posterUrl: "", autoplay: false, muted: true, loop: true, controls: true },
+    },
+    howItWorksDraft: {
+      enabled: true,
+      mode: "video",
+      heading: "New Published Video Heading",
+      subheading: "Watch demo",
+      steps: [{ title: "Scan", description: "Desc", icon: "ScanLine", imageUrl: "", order: 1, enabled: true }],
+      video: { url: "https://res.cloudinary.com/demo/video/upload/v1/demo.mp4", publicId: "hero/how-it-works/demo", posterUrl: "", autoplay: false, muted: true, loop: true, controls: true },
+    },
+    howItWorksHasUnpublishedChanges: true,
+    howItWorksVersion: 5,
+  };
+  let capturedUpdate = null;
+
+  await withPatched(
+    [
+      [Hero, "findOne", () => ({ populate: async () => existingDoc })],
+      [
+        Hero,
+        "findOneAndUpdate",
+        (_filter, update) => {
+          capturedUpdate = update;
+          return {
+            populate: async () => ({
+              ...existingDoc,
+              ...update.$set,
+              howItWorksVersion: 6,
+            }),
+          };
+        },
+      ],
+    ],
+    async () => {
+      const res = await heroRepository.publishHowItWorksDraft("admin-1");
+      assert.equal(capturedUpdate.$set.howItWorks.heading, "New Published Video Heading");
+      assert.equal(capturedUpdate.$set.howItWorks.mode, "video");
+      assert.equal(capturedUpdate.$set.howItWorksDraft, null);
+      assert.equal(capturedUpdate.$set.howItWorksHasUnpublishedChanges, false);
+      assert.ok(capturedUpdate.$set.howItWorksPublishedAt instanceof Date);
+      assert.equal(res.published.heading, "New Published Video Heading");
+      assert.equal(res.hasUnpublishedChanges, false);
+      assert.equal(res.version, 6);
+    }
+  );
+});
+
+test("Phase 3A: Reset Draft restores published without changing live; Reset Defaults writes defaults to draft only", async () => {
+  const existingDoc = {
+    _id: "hero-1",
+    key: "homepage-hero",
+    howItWorks: {
+      enabled: true,
+      mode: "video",
+      heading: "Live Custom Video",
+      subheading: "Sub",
+      steps: [{ title: "Custom", description: "Desc", icon: "Star", imageUrl: "", order: 1, enabled: true }],
+      video: { url: "https://res.cloudinary.com/demo/video/upload/v1/live.mp4", publicId: "", posterUrl: "", autoplay: false, muted: true, loop: true, controls: true },
+    },
+    howItWorksDraft: { heading: "Dirty Draft" },
+    howItWorksHasUnpublishedChanges: true,
+    howItWorksVersion: 2,
+  };
+  let capturedUpdate = null;
+
+  await withPatched(
+    [
+      [Hero, "findOne", () => ({ populate: async () => existingDoc })],
+      [
+        Hero,
+        "findOneAndUpdate",
+        (_filter, update) => {
+          capturedUpdate = update;
+          return {
+            populate: async () => ({
+              ...existingDoc,
+              ...update.$set,
+              howItWorksVersion: 3,
+            }),
+          };
+        },
+      ],
+    ],
+    async () => {
+      const resetRes = await heroRepository.resetHowItWorksDraftToPublished("admin-1");
+      assert.equal(capturedUpdate.$set.howItWorksDraft, null);
+      assert.equal(capturedUpdate.$set.howItWorksHasUnpublishedChanges, false);
+      assert.equal(resetRes.draft.heading, "Live Custom Video");
+
+      const defaultsRes = await heroRepository.resetHowItWorksDraftToSystemDefaults("admin-1");
+      assert.equal(capturedUpdate.$set.howItWorks, undefined);
+      assert.equal(capturedUpdate.$set.howItWorksDraft.mode, "steps");
+      assert.equal(capturedUpdate.$set.howItWorksDraft.steps.length, 4);
+      assert.equal(defaultsRes.published.heading, "Live Custom Video");
+      assert.equal(defaultsRes.hasUnpublishedChanges, true);
+    }
+  );
+});
+
+test("Phase 3A: Public getHero excludes both draft and howItWorksDraft", async () => {
+  let capturedSelect = null;
+  await withPatched(
+    [
+      [
+        Hero,
+        "findOne",
+        () => ({
+          select: (sel) => {
+            capturedSelect = sel;
+            return { populate: async () => ({ key: "homepage-hero" }) };
+          },
+        }),
+      ],
+    ],
+    async () => {
+      await heroRepository.getHero();
+      assert.match(capturedSelect, /-draft/);
+      assert.match(capturedSelect, /-howItWorksDraft/);
+    }
+  );
+});

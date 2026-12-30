@@ -672,6 +672,13 @@ const heroSectionSchema = new mongoose.Schema(
       default: [],
     },
 
+    // Phase 3A: Isolated How It Works Draft & Publish workflow
+    howItWorksDraft: { type: howItWorksSchema, default: null },
+    howItWorksHasUnpublishedChanges: { type: Boolean, default: false },
+    howItWorksDraftUpdatedAt: { type: Date, default: null },
+    howItWorksPublishedAt: { type: Date, default: null },
+    howItWorksVersion: { type: Number, default: 1 },
+
     updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
   },
   { timestamps: true }

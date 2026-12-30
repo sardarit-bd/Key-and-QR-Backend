@@ -50,6 +50,43 @@ router.post(
   generateHeroUploadSignature
 );
 
+// Admin only — How It Works Draft, Publish & Reset workflow (Phase 3A)
+router.get(
+  "/how-it-works/draft",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  heroController.getHowItWorksDraft
+);
+
+router.put(
+  "/how-it-works/draft",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  validateRequest(updateHowItWorksValidation),
+  heroController.saveHowItWorksDraft
+);
+
+router.post(
+  "/how-it-works/publish",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  heroController.publishHowItWorksDraft
+);
+
+router.post(
+  "/how-it-works/draft/reset",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  heroController.resetHowItWorksDraftToPublished
+);
+
+router.post(
+  "/how-it-works/draft/reset-defaults",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  heroController.resetHowItWorksDraftToSystemDefaults
+);
+
 // Admin only — update How It Works content
 router.put(
   "/how-it-works",
