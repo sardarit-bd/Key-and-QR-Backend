@@ -95,6 +95,29 @@ const mergeHeroConfig = (base, patch) => {
         : {}),
     };
   }
+  if (patch.layout && typeof patch.layout === "object") {
+    const prevLayout = toPlain(base?.layout);
+    const prevPos = toPlain(prevLayout.position);
+    const patchPos = patch.layout.position;
+    merged.layout = {
+      ...prevLayout,
+      ...patch.layout,
+      ...(patchPos && typeof patchPos === "object"
+        ? {
+            position: {
+              ...prevPos,
+              ...patchPos,
+              ...(patchPos.desktop
+                ? { desktop: { ...toPlain(prevPos.desktop), ...patchPos.desktop } }
+                : {}),
+              ...(patchPos.mobile
+                ? { mobile: { ...toPlain(prevPos.mobile), ...patchPos.mobile } }
+                : {}),
+            },
+          }
+        : {}),
+    };
+  }
   if (patch.buttons && typeof patch.buttons === "object") {
     const prevBtns = toPlain(base?.buttons);
     merged.buttons = {

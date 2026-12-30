@@ -117,6 +117,8 @@ const buttonStyleSchema = new mongoose.Schema(
     bg: { type: String, default: "", trim: true },
     text: { type: String, default: "", trim: true },
     border: { type: String, default: "", trim: true },
+    borderWidth: { type: Number, default: 1, min: 0, max: 6 },
+    borderStyle: { type: String, enum: ["none", "solid", "dashed", "dotted"], default: "solid" },
     hoverBg: { type: String, default: "", trim: true },
     hoverText: { type: String, default: "", trim: true },
   },
@@ -131,6 +133,8 @@ const buttonsSchema = new mongoose.Schema(
         bg: "#111827",
         text: "#FFFFFF",
         border: "#111827",
+        borderWidth: 1,
+        borderStyle: "solid",
         hoverBg: "#1F2937",
         hoverText: "#FFFFFF",
       }),
@@ -141,6 +145,8 @@ const buttonsSchema = new mongoose.Schema(
         bg: "#FFFFFF00",
         text: "#1F2937",
         border: "#D1D5DB",
+        borderWidth: 1,
+        borderStyle: "solid",
         hoverBg: "#FFFFFF",
         hoverText: "#111827",
       }),
@@ -156,6 +162,7 @@ const spacingSchema = new mongoose.Schema(
   {
     minHeightDesktop: { type: Number, default: 80, min: 40, max: 100 },
     minHeightMobile: { type: Number, default: 80, min: 40, max: 100 },
+    contentWidth: { type: Number, default: 100, min: 40, max: 100 },
     contentMaxWidth: { type: Number, default: 750, min: 320, max: 1200 },
     paddingYDesktop: { type: Number, default: 96, min: 16, max: 200 },
     paddingYMobile: { type: Number, default: 64, min: 16, max: 160 },
@@ -183,10 +190,52 @@ const overlaySchema = new mongoose.Schema(
   { _id: false }
 );
 
+const positionViewportSchema = new mongoose.Schema(
+  {
+    horizontal: { type: String, enum: ["left", "center", "right", "custom"], default: "left" },
+    vertical: { type: String, enum: ["top", "center", "bottom", "custom"], default: "center" },
+    offsetX: { type: Number, default: 0, min: -35, max: 35 },
+    offsetY: { type: Number, default: 0, min: -35, max: 35 },
+    edgePaddingX: { type: Number, default: 0, min: 0, max: 160 },
+  },
+  { _id: false }
+);
+
 const layoutSchema = new mongoose.Schema(
   {
     textAlign: { type: String, enum: ["left", "center", "right"], default: "left" },
     verticalAlign: { type: String, enum: ["top", "center", "bottom"], default: "center" },
+    position: {
+      type: new mongoose.Schema(
+        {
+          desktop: {
+            type: positionViewportSchema,
+            default: () => ({
+              horizontal: "left",
+              vertical: "center",
+              offsetX: 0,
+              offsetY: 0,
+              edgePaddingX: 0,
+            }),
+          },
+          mobile: {
+            type: positionViewportSchema,
+            default: () => ({
+              horizontal: "left",
+              vertical: "center",
+              offsetX: 0,
+              offsetY: 0,
+              edgePaddingX: 0,
+            }),
+          },
+        },
+        { _id: false }
+      ),
+      default: () => ({
+        desktop: { horizontal: "left", vertical: "center", offsetX: 0, offsetY: 0, edgePaddingX: 0 },
+        mobile: { horizontal: "left", vertical: "center", offsetX: 0, offsetY: 0, edgePaddingX: 0 },
+      }),
+    },
   },
   { _id: false }
 );

@@ -75,6 +75,8 @@ const buttonStyleValidation = Joi.object({
   bg: hexColorSchema.allow("").optional(),
   text: hexColorSchema.allow("").optional(),
   border: hexColorSchema.allow("").optional(),
+  borderWidth: Joi.number().min(0).max(6).optional(),
+  borderStyle: Joi.string().valid("none", "solid", "dashed", "dotted").optional(),
   hoverBg: hexColorSchema.allow("").optional(),
   hoverText: hexColorSchema.allow("").optional(),
 });
@@ -90,6 +92,7 @@ const buttonsValidation = Joi.object({
 const spacingValidation = Joi.object({
   minHeightDesktop: Joi.number().min(40).max(100).optional(),
   minHeightMobile: Joi.number().min(40).max(100).optional(),
+  contentWidth: Joi.number().min(40).max(100).optional(),
   contentMaxWidth: Joi.number().min(320).max(1200).optional(),
   paddingYDesktop: Joi.number().min(16).max(200).optional(),
   paddingYMobile: Joi.number().min(16).max(160).optional(),
@@ -112,9 +115,21 @@ const overlayValidation = Joi.object({
   color: Joi.string().max(50).allow("").optional(),
 });
 
+const positionViewportValidation = Joi.object({
+  horizontal: Joi.string().valid("left", "center", "right", "custom").optional(),
+  vertical: Joi.string().valid("top", "center", "bottom", "custom").optional(),
+  offsetX: Joi.number().min(-35).max(35).optional(),
+  offsetY: Joi.number().min(-35).max(35).optional(),
+  edgePaddingX: Joi.number().min(0).max(160).optional(),
+});
+
 const layoutValidation = Joi.object({
   textAlign: Joi.string().valid("left", "center", "right").optional(),
   verticalAlign: Joi.string().valid("top", "center", "bottom").optional(),
+  position: Joi.object({
+    desktop: positionViewportValidation.optional(),
+    mobile: positionViewportValidation.optional(),
+  }).optional(),
 });
 
 const visibilityValidation = Joi.object({
@@ -148,6 +163,7 @@ const featureValidation = Joi.object({
     "string.max": "Feature description cannot exceed 500 characters",
   }),
   enabled: Joi.boolean().default(true),
+  expectedVersion: Joi.number().integer().min(1).allow(null).optional(),
   order: Joi.number().integer().min(0).default(0),
 });
 
@@ -197,6 +213,7 @@ export const updateHeroValidation = Joi.object({
   }),
 
   enabled: Joi.boolean().default(true),
+  expectedVersion: Joi.number().integer().min(1).allow(null).optional(),
 
   // Legacy fields — accepted so the frozen legacy admin page still works.
   subtitle: Joi.string().max(1000).allow("").optional(),
@@ -238,6 +255,7 @@ const howItWorksStepValidation = Joi.object({
   imageUrl: mediaUrlSchema.default(""),
   order: Joi.number().integer().min(0).default(0),
   enabled: Joi.boolean().default(true),
+  expectedVersion: Joi.number().integer().min(1).allow(null).optional(),
 });
 
 export const updateHowItWorksValidation = Joi.object({
@@ -268,6 +286,7 @@ const bannerMessageValidation = Joi.object({
   icon: Joi.string().max(100).allow("").default("Sparkles"),
   linkUrl: Joi.string().max(500).allow("").default(""),
   enabled: Joi.boolean().default(true),
+  expectedVersion: Joi.number().integer().min(1).allow(null).optional(),
 });
 
 export const updateAnnouncementBannerValidation = Joi.object({

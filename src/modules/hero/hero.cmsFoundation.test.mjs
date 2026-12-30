@@ -520,3 +520,112 @@ test("Phase C3: Reset Draft restores published without modifying live; Reset Def
     }
   );
 });
+
+
+// ============================================================================
+// Phase C3.2: Button Borders & Hero Content Position Tests
+// ============================================================================
+
+test("Phase C3.2 Validation: Accepts independent primary/secondary button borderWidth & borderStyle and rejects invalid values", () => {
+  const { error } = updateHeroValidation.validate({
+    buttons: {
+      primary: { bg: "#111827", text: "#FFFFFF", border: "#C8A06B", borderWidth: 2, borderStyle: "dashed" },
+      secondary: { bg: "#FFFFFF00", text: "#111827", border: "#111827", borderWidth: 0, borderStyle: "none" },
+    },
+  });
+  assert.equal(error, undefined);
+
+  assert.ok(updateHeroValidation.validate({ buttons: { primary: { borderWidth: 10 } } }).error);
+  assert.ok(updateHeroValidation.validate({ buttons: { primary: { borderWidth: -1 } } }).error);
+  assert.ok(updateHeroValidation.validate({ buttons: { secondary: { borderStyle: "double" } } }).error);
+});
+
+test("Phase C3.2 Validation: Accepts desktop/mobile Hero content position & custom X/Y offsets and rejects out-of-bounds values", () => {
+  const { error } = updateHeroValidation.validate({
+    layout: {
+      textAlign: "center",
+      verticalAlign: "center",
+      position: {
+        desktop: { horizontal: "custom", vertical: "custom", offsetX: 12, offsetY: -8, edgePaddingX: 48 },
+        mobile: { horizontal: "center", vertical: "bottom", offsetX: 0, offsetY: 0, edgePaddingX: 16 },
+      },
+    },
+    spacing: { contentWidth: 80 },
+  });
+  assert.equal(error, undefined);
+
+  assert.ok(
+    updateHeroValidation.validate({ layout: { position: { desktop: { horizontal: "floating" } } } }).error
+  );
+  assert.ok(
+    updateHeroValidation.validate({ layout: { position: { desktop: { offsetX: 80 } } } }).error
+  );
+  assert.ok(
+    updateHeroValidation.validate({ layout: { position: { mobile: { offsetY: -50 } } } }).error
+  );
+  assert.ok(
+    updateHeroValidation.validate({ spacing: { contentWidth: 20 } }).error
+  );
+});
+
+test("Phase C3.2 Repository: Partial draft save preserves desktop position when updating mobile position, and publishes cleanly", async () => {
+  const existingDoc = {
+    _id: "hero-1",
+    key: "homepage-hero",
+    layout: {
+      textAlign: "left",
+      verticalAlign: "center",
+      position: {
+        desktop: { horizontal: "right", vertical: "top", offsetX: 0, offsetY: 0, edgePaddingX: 32 },
+        mobile: { horizontal: "left", vertical: "center", offsetX: 0, offsetY: 0, edgePaddingX: 0 },
+      },
+    },
+    buttons: {
+      primary: { bg: "#111827", text: "#FFFFFF", border: "#111827", borderWidth: 2, borderStyle: "solid" },
+      secondary: { bg: "#FFFFFF00", text: "#1F2937", border: "#D1D5DB", borderWidth: 1, borderStyle: "dashed" },
+    },
+    draft: null,
+    hasUnpublishedChanges: false,
+    version: 1,
+  };
+  let capturedDraftUpdate = null;
+
+  await withPatched(
+    [
+      [Hero, "findOne", () => ({ populate: async () => existingDoc })],
+      [
+        Hero,
+        "findOneAndUpdate",
+        (_filter, update) => {
+          capturedDraftUpdate = update;
+          return { populate: async () => ({ ...existingDoc, ...update.$set, version: 2 }) };
+        },
+      ],
+    ],
+    async () => {
+      const res = await heroRepository.saveHeroDraft(
+        {
+          layout: {
+            position: {
+              mobile: { horizontal: "custom", offsetX: -10 },
+            },
+          },
+          buttons: {
+            secondary: { borderStyle: "dotted", borderWidth: 3 },
+          },
+        },
+        "admin-1",
+        1
+      );
+
+      assert.equal(res.hasUnpublishedChanges, true);
+      assert.equal(capturedDraftUpdate.$set.draft.layout.position.desktop.horizontal, "right");
+      assert.equal(capturedDraftUpdate.$set.draft.layout.position.desktop.edgePaddingX, 32);
+      assert.equal(capturedDraftUpdate.$set.draft.layout.position.mobile.horizontal, "custom");
+      assert.equal(capturedDraftUpdate.$set.draft.layout.position.mobile.offsetX, -10);
+      assert.equal(capturedDraftUpdate.$set.draft.buttons.primary.borderWidth, 2);
+      assert.equal(capturedDraftUpdate.$set.draft.buttons.secondary.borderStyle, "dotted");
+      assert.equal(capturedDraftUpdate.$set.draft.buttons.secondary.borderWidth, 3);
+    }
+  );
+});
