@@ -898,3 +898,100 @@ test("Phase 3A: Public getHero excludes both draft and howItWorksDraft", async (
     }
   );
 });
+
+
+// ============================================================================
+// Independent Dedicated /how-it-works Page CMS Isolation Tests
+// ============================================================================
+
+test("Dedicated How It Works Page: Saving & publishing draft does NOT modify Homepage howItWorks, and rejects stale version with 409", async () => {
+  const existingDoc = {
+    _id: "hero-1",
+    key: "homepage-hero",
+    howItWorks: {
+      enabled: true,
+      mode: "steps",
+      heading: "Homepage How It Works",
+      subheading: "Home sub",
+      steps: [{ title: "Scan", description: "D", icon: "ScanLine", imageUrl: "", order: 1, enabled: true }],
+    },
+    howItWorksPage: {
+      enabled: true,
+      heading: "Dedicated Page Live",
+      subheading: "Original 3 steps",
+      steps: [{ title: "Choose Your Shell", description: "Pick", icon: "Sparkles", imageUrl: "/how-it-works/shell.webp", order: 1, enabled: true }],
+    },
+    howItWorksPageDraft: null,
+    howItWorksPageHasUnpublishedChanges: false,
+    howItWorksPageVersion: 2,
+  };
+  let capturedUpdate = null;
+
+  await withPatched(
+    [
+      [Hero, "findOne", () => ({ populate: async () => existingDoc })],
+      [
+        Hero,
+        "findOneAndUpdate",
+        (_filter, update) => {
+          capturedUpdate = update;
+          return {
+            populate: async () => ({
+              ...existingDoc,
+              ...update.$set,
+              howItWorksPageVersion: 3,
+            }),
+          };
+        },
+      ],
+    ],
+    async () => {
+      await assert.rejects(
+        () => heroRepository.saveHowItWorksPageDraft({ heading: "Stale" }, "admin-1", 1),
+        (err) => err.statusCode === 409
+      );
+
+      const saved = await heroRepository.saveHowItWorksPageDraft(
+        { heading: "Dedicated Draft Title", colors: { pageBg: "#FFFFFF" } },
+        "admin-1",
+        2
+      );
+      assert.equal(capturedUpdate.$set.howItWorks, undefined);
+      assert.equal(capturedUpdate.$set.howItWorksDraft, undefined);
+      assert.equal(capturedUpdate.$set.howItWorksPageDraft.heading, "Dedicated Draft Title");
+      assert.equal(capturedUpdate.$set.howItWorksPageDraft.colors.pageBg, "#FFFFFF");
+      assert.equal(saved.published.heading, "Dedicated Page Live");
+
+      existingDoc.howItWorksPageDraft = capturedUpdate.$set.howItWorksPageDraft;
+      const published = await heroRepository.publishHowItWorksPageDraft("admin-1");
+      assert.equal(capturedUpdate.$set.howItWorks, undefined);
+      assert.equal(capturedUpdate.$set.howItWorksPage.heading, "Dedicated Draft Title");
+      assert.equal(capturedUpdate.$set.howItWorksPageDraft, null);
+      assert.equal(published.hasUnpublishedChanges, false);
+    }
+  );
+});
+
+test("Dedicated How It Works Page: Public getHero excludes draft, howItWorksDraft, and howItWorksPageDraft", async () => {
+  let capturedSelect = null;
+  await withPatched(
+    [
+      [
+        Hero,
+        "findOne",
+        () => ({
+          select: (sel) => {
+            capturedSelect = sel;
+            return { populate: async () => ({ key: "homepage-hero" }) };
+          },
+        }),
+      ],
+    ],
+    async () => {
+      await heroRepository.getHero();
+      assert.match(capturedSelect, /-draft/);
+      assert.match(capturedSelect, /-howItWorksDraft/);
+      assert.match(capturedSelect, /-howItWorksPageDraft/);
+    }
+  );
+});

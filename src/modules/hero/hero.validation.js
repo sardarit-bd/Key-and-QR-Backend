@@ -282,6 +282,60 @@ export const updateHowItWorksValidation = Joi.object({
   expectedVersion: Joi.number().integer().min(1).allow(null).optional(),
 });
 
+const howItWorksPageStepValidation = Joi.object({
+  title: Joi.string().trim().min(1).max(120).required(),
+  description: Joi.string().max(500).allow("").default(""),
+  icon: Joi.string().max(100).allow("").default("Sparkles"),
+  imageUrl: mediaUrlSchema.default(""),
+  bgColor: hexColorSchema.optional(),
+  iconColor: hexColorSchema.optional(),
+  order: Joi.number().integer().min(0).default(0),
+  enabled: Joi.boolean().default(true),
+});
+
+export const updateHowItWorksPageValidation = Joi.object({
+  enabled: Joi.boolean().optional(),
+  eyebrow: Joi.string().max(200).allow("").optional(),
+  heading: Joi.string().max(200).allow("").optional(),
+  subheading: Joi.string().max(500).allow("").optional(),
+  cta: Joi.object({
+    enabled: Joi.boolean().optional(),
+    label: Joi.string().max(120).allow("").optional(),
+    href: hrefSchema.optional(),
+  }).optional(),
+  steps: Joi.array().items(howItWorksPageStepValidation).min(1).max(8).optional(),
+  layout: Joi.object({
+    maxWidth: Joi.number().min(800).max(1800).optional(),
+    paddingYDesktop: Joi.number().min(0).max(200).optional(),
+    paddingYMobile: Joi.number().min(0).max(160).optional(),
+    stepGap: Joi.number().min(12).max(96).optional(),
+    showConnectors: Joi.boolean().optional(),
+    showHeartDivider: Joi.boolean().optional(),
+    imageSizeDesktop: Joi.number().min(140).max(440).optional(),
+    imageSizeMobile: Joi.number().min(120).max(340).optional(),
+  }).optional(),
+  typography: Joi.object({
+    fontFamily: Joi.string().valid("inter", "playfair", "cormorant").optional(),
+    headingSizeDesktop: Joi.string().valid("md", "lg", "xl", "2xl").optional(),
+    headingSizeMobile: Joi.string().valid("sm", "md", "lg", "xl").optional(),
+    headingWeight: Joi.string().valid("normal", "medium", "semibold", "bold").optional(),
+  }).optional(),
+  colors: Joi.object({
+    pageBg: hexColorSchema.optional(),
+    heading: hexColorSchema.optional(),
+    subheading: hexColorSchema.optional(),
+    stepNumberBg: hexColorSchema.optional(),
+    stepNumberText: hexColorSchema.optional(),
+    stepTitle: hexColorSchema.optional(),
+    stepDescription: hexColorSchema.optional(),
+    divider: hexColorSchema.optional(),
+    accent: hexColorSchema.optional(),
+    ctaBg: hexColorSchema.optional(),
+    ctaText: hexColorSchema.optional(),
+  }).optional(),
+  expectedVersion: Joi.number().integer().min(1).allow(null).optional(),
+});
+
 const bannerMessageValidation = Joi.object({
   _id: Joi.string().allow("").optional(),
   id: Joi.string().allow("").optional(),

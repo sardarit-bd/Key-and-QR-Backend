@@ -10,6 +10,7 @@ import {
   updateHeroValidation,
   updateShopHeroValidation,
   updateHowItWorksValidation,
+  updateHowItWorksPageValidation,
   updateAnnouncementBannerValidation,
   updateReturnPolicyValidation,
 } from "./hero.validation.js";
@@ -23,8 +24,11 @@ router.get("/homepage-hero", heroController.getHeroContent);
 // Public route — get shop hero image content
 router.get("/shop-hero", heroController.getShopHeroContent);
 
-// Public route — get How It Works content
+// Public route — get How It Works content (Homepage section)
 router.get("/how-it-works", heroController.getHowItWorks);
+
+// Public route — get Dedicated /how-it-works page content (independent)
+router.get("/how-it-works-page", heroController.getHowItWorksPage);
 
 // Public route — get announcement banner content
 router.get("/announcement-banner", heroController.getAnnouncementBanner);
@@ -85,6 +89,43 @@ router.post(
   auth(roles.ADMIN),
   roleMiddleware(roles.ADMIN),
   heroController.resetHowItWorksDraftToSystemDefaults
+);
+
+// Admin only — Dedicated /how-it-works Page Draft, Publish & Reset workflow (Independent)
+router.get(
+  "/how-it-works-page/draft",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  heroController.getHowItWorksPageDraft
+);
+
+router.put(
+  "/how-it-works-page/draft",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  validateRequest(updateHowItWorksPageValidation),
+  heroController.saveHowItWorksPageDraft
+);
+
+router.post(
+  "/how-it-works-page/publish",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  heroController.publishHowItWorksPageDraft
+);
+
+router.post(
+  "/how-it-works-page/draft/reset",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  heroController.resetHowItWorksPageDraftToPublished
+);
+
+router.post(
+  "/how-it-works-page/draft/reset-defaults",
+  auth(roles.ADMIN),
+  roleMiddleware(roles.ADMIN),
+  heroController.resetHowItWorksPageDraftToSystemDefaults
 );
 
 // Admin only — update How It Works content

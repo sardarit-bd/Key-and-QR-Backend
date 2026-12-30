@@ -345,6 +345,159 @@ const howItWorksSchema = new mongoose.Schema(
   { _id: false }
 );
 
+export const DEFAULT_HOW_IT_WORKS_PAGE_STEPS = [
+  {
+    title: "Choose Your Shell",
+    description: "Pick the shell that feels most like you.",
+    icon: "Sparkles",
+    imageUrl: "/how-it-works/shell.webp",
+    bgColor: "#F2EBDD",
+    iconColor: "#182235",
+    order: 1,
+    enabled: true,
+  },
+  {
+    title: "Make It Meaningful",
+    description: "Add a personal message or enjoy daily inspiration.",
+    icon: "Heart",
+    imageUrl: "/how-it-works/message2.webp",
+    bgColor: "#F2EBDD",
+    iconColor: "#182235",
+    order: 2,
+    enabled: true,
+  },
+  {
+    title: "Scan & Discover",
+    description: "Reveal inspiration, save favorites, and reflect anytime you need it.",
+    icon: "ScanLine",
+    imageUrl: "/how-it-works/scan.webp",
+    bgColor: "#F2EBDD",
+    iconColor: "#182235",
+    order: 3,
+    enabled: true,
+  },
+];
+
+const howItWorksPageStepSchema = new mongoose.Schema(
+  {
+    title: { type: String, default: "", trim: true },
+    description: { type: String, default: "", trim: true },
+    icon: { type: String, default: "Sparkles", trim: true },
+    imageUrl: { type: String, default: "", trim: true },
+    bgColor: { type: String, default: "#F2EBDD", trim: true },
+    iconColor: { type: String, default: "#182235", trim: true },
+    order: { type: Number, default: 0 },
+    enabled: { type: Boolean, default: true },
+  },
+  { _id: false }
+);
+
+const howItWorksPageSchema = new mongoose.Schema(
+  {
+    enabled: { type: Boolean, default: true },
+    eyebrow: { type: String, default: "", trim: true },
+    heading: { type: String, default: "How It Works", trim: true },
+    subheading: {
+      type: String,
+      default: "Three simple steps to carry inspiration with you, always.",
+      trim: true,
+    },
+    cta: {
+      type: new mongoose.Schema(
+        {
+          enabled: { type: Boolean, default: true },
+          label: { type: String, default: "Explore Our Collection", trim: true },
+          href: { type: String, default: "/shop", trim: true },
+        },
+        { _id: false }
+      ),
+      default: () => ({
+        enabled: true,
+        label: "Explore Our Collection",
+        href: "/shop",
+      }),
+    },
+    steps: {
+      type: [howItWorksPageStepSchema],
+      default: () => DEFAULT_HOW_IT_WORKS_PAGE_STEPS,
+    },
+    layout: {
+      type: new mongoose.Schema(
+        {
+          maxWidth: { type: Number, default: 1600, min: 800, max: 1800 },
+          paddingYDesktop: { type: Number, default: 48, min: 0, max: 200 },
+          paddingYMobile: { type: Number, default: 48, min: 0, max: 160 },
+          stepGap: { type: Number, default: 48, min: 12, max: 96 },
+          showConnectors: { type: Boolean, default: true },
+          showHeartDivider: { type: Boolean, default: true },
+          imageSizeDesktop: { type: Number, default: 320, min: 140, max: 440 },
+          imageSizeMobile: { type: Number, default: 240, min: 120, max: 340 },
+        },
+        { _id: false }
+      ),
+      default: () => ({
+        maxWidth: 1600,
+        paddingYDesktop: 48,
+        paddingYMobile: 48,
+        stepGap: 48,
+        showConnectors: true,
+        showHeartDivider: true,
+        imageSizeDesktop: 320,
+        imageSizeMobile: 240,
+      }),
+    },
+    typography: {
+      type: new mongoose.Schema(
+        {
+          fontFamily: { type: String, enum: ["inter", "playfair", "cormorant"], default: "inter" },
+          headingSizeDesktop: { type: String, enum: ["md", "lg", "xl", "2xl"], default: "xl" },
+          headingSizeMobile: { type: String, enum: ["sm", "md", "lg", "xl"], default: "lg" },
+          headingWeight: { type: String, enum: ["normal", "medium", "semibold", "bold"], default: "normal" },
+        },
+        { _id: false }
+      ),
+      default: () => ({
+        fontFamily: "inter",
+        headingSizeDesktop: "xl",
+        headingSizeMobile: "lg",
+        headingWeight: "normal",
+      }),
+    },
+    colors: {
+      type: new mongoose.Schema(
+        {
+          pageBg: { type: String, default: "#F8F6F2", trim: true },
+          heading: { type: String, default: "#182235", trim: true },
+          subheading: { type: String, default: "#737373", trim: true },
+          stepNumberBg: { type: String, default: "#F2EBDD", trim: true },
+          stepNumberText: { type: String, default: "#1D2433", trim: true },
+          stepTitle: { type: String, default: "#182235", trim: true },
+          stepDescription: { type: String, default: "#6D6D6D", trim: true },
+          divider: { type: String, default: "#ECE6DA", trim: true },
+          accent: { type: String, default: "#C9A86A", trim: true },
+          ctaBg: { type: String, default: "#0D1B33", trim: true },
+          ctaText: { type: String, default: "#FFFFFF", trim: true },
+        },
+        { _id: false }
+      ),
+      default: () => ({
+        pageBg: "#F8F6F2",
+        heading: "#182235",
+        subheading: "#737373",
+        stepNumberBg: "#F2EBDD",
+        stepNumberText: "#1D2433",
+        stepTitle: "#182235",
+        stepDescription: "#6D6D6D",
+        divider: "#ECE6DA",
+        accent: "#C9A86A",
+        ctaBg: "#0D1B33",
+        ctaText: "#FFFFFF",
+      }),
+    },
+  },
+  { _id: false }
+);
+
 const heroFeatureSchema = new mongoose.Schema(
   {
     icon: { type: String, default: "Sparkles", trim: true },
@@ -678,6 +831,14 @@ const heroSectionSchema = new mongoose.Schema(
     howItWorksDraftUpdatedAt: { type: Date, default: null },
     howItWorksPublishedAt: { type: Date, default: null },
     howItWorksVersion: { type: Number, default: 1 },
+
+    // Independent Dedicated /how-it-works Page CMS (completely isolated from Homepage howItWorks)
+    howItWorksPage: { type: howItWorksPageSchema, default: () => ({}) },
+    howItWorksPageDraft: { type: howItWorksPageSchema, default: null },
+    howItWorksPageHasUnpublishedChanges: { type: Boolean, default: false },
+    howItWorksPageDraftUpdatedAt: { type: Date, default: null },
+    howItWorksPagePublishedAt: { type: Date, default: null },
+    howItWorksPageVersion: { type: Number, default: 1 },
 
     updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
   },

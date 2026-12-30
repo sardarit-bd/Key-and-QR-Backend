@@ -100,6 +100,30 @@ const resetHowItWorksDraftToSystemDefaults = async (userId) => {
   return await heroRepository.resetHowItWorksDraftToSystemDefaults(userId);
 };
 
+const getHowItWorksPage = async () => {
+  return await heroRepository.getHowItWorksPage();
+};
+
+const getHowItWorksPageDraft = async () => {
+  return await heroRepository.getHowItWorksPageDraft();
+};
+
+const saveHowItWorksPageDraft = async (payload, userId, expectedVersion = null) => {
+  return await heroRepository.saveHowItWorksPageDraft(payload, userId, expectedVersion);
+};
+
+const publishHowItWorksPageDraft = async (userId) => {
+  return await heroRepository.publishHowItWorksPageDraft(userId);
+};
+
+const resetHowItWorksPageDraftToPublished = async (userId) => {
+  return await heroRepository.resetHowItWorksPageDraftToPublished(userId);
+};
+
+const resetHowItWorksPageDraftToSystemDefaults = async (userId) => {
+  return await heroRepository.resetHowItWorksPageDraftToSystemDefaults(userId);
+};
+
 const getHeroDraft = async () => {
   return await heroRepository.getHeroDraft();
 };
@@ -137,6 +161,12 @@ export default {
   publishHowItWorksDraft,
   resetHowItWorksDraftToPublished,
   resetHowItWorksDraftToSystemDefaults,
+  getHowItWorksPage,
+  getHowItWorksPageDraft,
+  saveHowItWorksPageDraft,
+  publishHowItWorksPageDraft,
+  resetHowItWorksPageDraftToPublished,
+  resetHowItWorksPageDraftToSystemDefaults,
   getAnnouncementBanner,
   updateAnnouncementBanner,
   getReturnPolicy,

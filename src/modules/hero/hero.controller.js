@@ -180,6 +180,69 @@ const resetHowItWorksDraftToSystemDefaults = catchAsync(async (req, res) => {
   });
 });
 
+// Public: get Dedicated /how-it-works page content (published only)
+const getHowItWorksPage = catchAsync(async (req, res) => {
+  const result = await heroService.getHowItWorksPage();
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Dedicated How It Works page content fetched successfully",
+    data: result,
+  });
+});
+
+const getHowItWorksPageDraft = catchAsync(async (req, res) => {
+  const result = await heroService.getHowItWorksPageDraft();
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Dedicated How It Works page draft fetched successfully",
+    data: result,
+  });
+});
+
+const saveHowItWorksPageDraft = catchAsync(async (req, res) => {
+  const expectedVersion = req.headers["x-hero-version"] ?? req.body?.expectedVersion ?? null;
+  const { expectedVersion: _ignored, ...payload } = req.body || {};
+  const result = await heroService.saveHowItWorksPageDraft(payload, req.user.userId, expectedVersion);
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Dedicated How It Works page draft saved successfully",
+    data: result,
+  });
+});
+
+const publishHowItWorksPageDraft = catchAsync(async (req, res) => {
+  const result = await heroService.publishHowItWorksPageDraft(req.user.userId);
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Dedicated How It Works page published successfully",
+    data: result,
+  });
+});
+
+const resetHowItWorksPageDraftToPublished = catchAsync(async (req, res) => {
+  const result = await heroService.resetHowItWorksPageDraftToPublished(req.user.userId);
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Dedicated How It Works page draft reset to published configuration",
+    data: result,
+  });
+});
+
+const resetHowItWorksPageDraftToSystemDefaults = catchAsync(async (req, res) => {
+  const result = await heroService.resetHowItWorksPageDraftToSystemDefaults(req.user.userId);
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Dedicated How It Works page draft reset to system defaults",
+    data: result,
+  });
+});
+
 // Admin only: get Hero draft & publishing metadata
 const getHeroDraft = catchAsync(async (req, res) => {
   const result = await heroService.getHeroDraft();
@@ -254,6 +317,12 @@ export default {
   publishHowItWorksDraft,
   resetHowItWorksDraftToPublished,
   resetHowItWorksDraftToSystemDefaults,
+  getHowItWorksPage,
+  getHowItWorksPageDraft,
+  saveHowItWorksPageDraft,
+  publishHowItWorksPageDraft,
+  resetHowItWorksPageDraftToPublished,
+  resetHowItWorksPageDraftToSystemDefaults,
   getAnnouncementBanner,
   updateAnnouncementBanner,
   getReturnPolicy,

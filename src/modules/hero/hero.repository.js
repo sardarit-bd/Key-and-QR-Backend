@@ -1,4 +1,7 @@
-import Hero, { DEFAULT_HOW_IT_WORKS_STEPS } from "./hero.model.js";
+import Hero, {
+  DEFAULT_HOW_IT_WORKS_STEPS,
+  DEFAULT_HOW_IT_WORKS_PAGE_STEPS,
+} from "./hero.model.js";
 import { normalizeReturnPolicy } from "./returnPolicy.defaults.js";
 
 const HERO_KEY = "homepage-hero";
@@ -136,7 +139,7 @@ const mergeHeroConfig = (base, patch) => {
 
 const getHero = async () => {
   let hero = await Hero.findOne({ key: HERO_KEY })
-    .select("-draft -howItWorksDraft")
+    .select("-draft -howItWorksDraft -howItWorksPageDraft")
     .populate("updatedBy", "name email");
   if (!hero) {
     hero = await Hero.create({ key: HERO_KEY });
@@ -805,6 +808,248 @@ const resetHowItWorksDraftToSystemDefaults = async (userId) => {
   };
 };
 
+const DEFAULT_HOW_IT_WORKS_PAGE = {
+  enabled: true,
+  eyebrow: "",
+  heading: "How It Works",
+  subheading: "Three simple steps to carry inspiration with you, always.",
+  cta: { enabled: true, label: "Explore Our Collection", href: "/shop" },
+  steps: DEFAULT_HOW_IT_WORKS_PAGE_STEPS,
+  layout: {
+    maxWidth: 1600,
+    paddingYDesktop: 48,
+    paddingYMobile: 48,
+    stepGap: 48,
+    showConnectors: true,
+    showHeartDivider: true,
+    imageSizeDesktop: 320,
+    imageSizeMobile: 240,
+  },
+  typography: {
+    fontFamily: "inter",
+    headingSizeDesktop: "xl",
+    headingSizeMobile: "lg",
+    headingWeight: "normal",
+  },
+  colors: {
+    pageBg: "#F8F6F2",
+    heading: "#182235",
+    subheading: "#737373",
+    stepNumberBg: "#F2EBDD",
+    stepNumberText: "#1D2433",
+    stepTitle: "#182235",
+    stepDescription: "#6D6D6D",
+    divider: "#ECE6DA",
+    accent: "#C9A86A",
+    ctaBg: "#0D1B33",
+    ctaText: "#FFFFFF",
+  },
+};
+
+const normalizeHowItWorksPageSnapshot = (raw) => {
+  const plain = toPlain(raw);
+  return {
+    enabled: plain.enabled !== undefined ? Boolean(plain.enabled) : true,
+    eyebrow: plain.eyebrow !== undefined ? plain.eyebrow : "",
+    heading: plain.heading !== undefined ? plain.heading : DEFAULT_HOW_IT_WORKS_PAGE.heading,
+    subheading: plain.subheading !== undefined ? plain.subheading : DEFAULT_HOW_IT_WORKS_PAGE.subheading,
+    cta: { ...DEFAULT_HOW_IT_WORKS_PAGE.cta, ...toPlain(plain.cta) },
+    steps:
+      Array.isArray(plain.steps) && plain.steps.length > 0
+        ? plain.steps.map((s, idx) => ({
+            title: s.title || "",
+            description: s.description || "",
+            icon: s.icon || "Sparkles",
+            imageUrl: s.imageUrl || "",
+            bgColor: s.bgColor || "#F2EBDD",
+            iconColor: s.iconColor || "#182235",
+            order: s.order !== undefined ? Number(s.order) : idx + 1,
+            enabled: s.enabled !== undefined ? Boolean(s.enabled) : true,
+          }))
+        : DEFAULT_HOW_IT_WORKS_PAGE.steps,
+    layout: { ...DEFAULT_HOW_IT_WORKS_PAGE.layout, ...toPlain(plain.layout) },
+    typography: { ...DEFAULT_HOW_IT_WORKS_PAGE.typography, ...toPlain(plain.typography) },
+    colors: { ...DEFAULT_HOW_IT_WORKS_PAGE.colors, ...toPlain(plain.colors) },
+  };
+};
+
+const mergeHowItWorksPageConfig = (base, patch) => {
+  const prev = normalizeHowItWorksPageSnapshot(base);
+  const next = {
+    ...prev,
+    ...patch,
+    ...(patch?.cta ? { cta: { ...prev.cta, ...patch.cta } } : {}),
+    ...(patch?.layout ? { layout: { ...prev.layout, ...patch.layout } } : {}),
+    ...(patch?.typography ? { typography: { ...prev.typography, ...patch.typography } } : {}),
+    ...(patch?.colors ? { colors: { ...prev.colors, ...patch.colors } } : {}),
+  };
+  return normalizeHowItWorksPageSnapshot(next);
+};
+
+const getHowItWorksPage = async () => {
+  const hero = await getHero();
+  return normalizeHowItWorksPageSnapshot(hero.howItWorksPage);
+};
+
+const getHowItWorksPageDraft = async () => {
+  const hero = await getHeroFull();
+  const published = normalizeHowItWorksPageSnapshot(hero.howItWorksPage);
+  const draft =
+    hero.howItWorksPageDraft && typeof hero.howItWorksPageDraft === "object"
+      ? mergeHowItWorksPageConfig(published, hero.howItWorksPageDraft)
+      : published;
+
+  return {
+    draft,
+    published,
+    hasUnpublishedChanges: Boolean(hero.howItWorksPageHasUnpublishedChanges && hero.howItWorksPageDraft),
+    draftUpdatedAt: hero.howItWorksPageDraftUpdatedAt || null,
+    publishedAt: hero.howItWorksPagePublishedAt || hero.updatedAt || null,
+    version: hero.howItWorksPageVersion || 1,
+  };
+};
+
+const saveHowItWorksPageDraft = async (payload, userId, expectedVersion = null) => {
+  const existing = await getHeroFull();
+  const currentVersion = existing.howItWorksPageVersion || 1;
+  if (
+    expectedVersion !== null &&
+    expectedVersion !== undefined &&
+    Number(expectedVersion) !== currentVersion
+  ) {
+    const err = new Error("Dedicated How It Works page draft was modified in another session. Please reload.");
+    err.statusCode = 409;
+    throw err;
+  }
+
+  const published = normalizeHowItWorksPageSnapshot(existing.howItWorksPage);
+  const base =
+    existing.howItWorksPageDraft && typeof existing.howItWorksPageDraft === "object"
+      ? mergeHowItWorksPageConfig(published, existing.howItWorksPageDraft)
+      : published;
+  const nextDraft = mergeHowItWorksPageConfig(base, payload);
+  const now = new Date();
+
+  const updated = await Hero.findOneAndUpdate(
+    { _id: existing._id },
+    {
+      $set: {
+        howItWorksPageDraft: nextDraft,
+        howItWorksPageHasUnpublishedChanges: true,
+        howItWorksPageDraftUpdatedAt: now,
+        updatedBy: userId,
+      },
+      $inc: { howItWorksPageVersion: 1 },
+    },
+    { returnDocument: "after", runValidators: true }
+  ).populate("updatedBy", "name email");
+
+  return {
+    draft: updated?.howItWorksPageDraft
+      ? normalizeHowItWorksPageSnapshot(updated.howItWorksPageDraft)
+      : nextDraft,
+    published: normalizeHowItWorksPageSnapshot(updated?.howItWorksPage || existing.howItWorksPage),
+    hasUnpublishedChanges: true,
+    draftUpdatedAt: updated?.howItWorksPageDraftUpdatedAt || now,
+    publishedAt: updated?.howItWorksPagePublishedAt || existing.howItWorksPagePublishedAt || null,
+    version: updated?.howItWorksPageVersion || currentVersion + 1,
+  };
+};
+
+const publishHowItWorksPageDraft = async (userId) => {
+  const existing = await getHeroFull();
+  const publishedBase = normalizeHowItWorksPageSnapshot(existing.howItWorksPage);
+  const toPublish =
+    existing.howItWorksPageDraft && typeof existing.howItWorksPageDraft === "object"
+      ? mergeHowItWorksPageConfig(publishedBase, existing.howItWorksPageDraft)
+      : publishedBase;
+  const now = new Date();
+
+  const updated = await Hero.findOneAndUpdate(
+    { _id: existing._id },
+    {
+      $set: {
+        howItWorksPage: toPublish,
+        howItWorksPageDraft: null,
+        howItWorksPageHasUnpublishedChanges: false,
+        howItWorksPageDraftUpdatedAt: null,
+        howItWorksPagePublishedAt: now,
+        updatedBy: userId,
+      },
+      $inc: { howItWorksPageVersion: 1 },
+    },
+    { returnDocument: "after", runValidators: true }
+  ).populate("updatedBy", "name email");
+
+  const nextPublished = normalizeHowItWorksPageSnapshot(updated?.howItWorksPage || toPublish);
+  return {
+    draft: nextPublished,
+    published: nextPublished,
+    hasUnpublishedChanges: false,
+    draftUpdatedAt: null,
+    publishedAt: updated?.howItWorksPagePublishedAt || now,
+    version: updated?.howItWorksPageVersion || (existing.howItWorksPageVersion || 1) + 1,
+  };
+};
+
+const resetHowItWorksPageDraftToPublished = async (userId) => {
+  const existing = await getHeroFull();
+  const updated = await Hero.findOneAndUpdate(
+    { _id: existing._id },
+    {
+      $set: {
+        howItWorksPageDraft: null,
+        howItWorksPageHasUnpublishedChanges: false,
+        howItWorksPageDraftUpdatedAt: null,
+        updatedBy: userId,
+      },
+      $inc: { howItWorksPageVersion: 1 },
+    },
+    { returnDocument: "after" }
+  ).populate("updatedBy", "name email");
+
+  const published = normalizeHowItWorksPageSnapshot(updated?.howItWorksPage || existing.howItWorksPage);
+  return {
+    draft: published,
+    published,
+    hasUnpublishedChanges: false,
+    draftUpdatedAt: null,
+    publishedAt: updated?.howItWorksPagePublishedAt || existing.howItWorksPagePublishedAt || null,
+    version: updated?.howItWorksPageVersion || (existing.howItWorksPageVersion || 1) + 1,
+  };
+};
+
+const resetHowItWorksPageDraftToSystemDefaults = async (userId) => {
+  const existing = await getHeroFull();
+  const freshDefaults = normalizeHowItWorksPageSnapshot(DEFAULT_HOW_IT_WORKS_PAGE);
+  const now = new Date();
+
+  const updated = await Hero.findOneAndUpdate(
+    { _id: existing._id },
+    {
+      $set: {
+        howItWorksPageDraft: freshDefaults,
+        howItWorksPageHasUnpublishedChanges: true,
+        howItWorksPageDraftUpdatedAt: now,
+        updatedBy: userId,
+      },
+      $inc: { howItWorksPageVersion: 1 },
+    },
+    { returnDocument: "after", runValidators: true }
+  ).populate("updatedBy", "name email");
+
+  return {
+    draft: updated?.howItWorksPageDraft
+      ? normalizeHowItWorksPageSnapshot(updated.howItWorksPageDraft)
+      : freshDefaults,
+    published: normalizeHowItWorksPageSnapshot(updated?.howItWorksPage || existing.howItWorksPage),
+    hasUnpublishedChanges: true,
+    draftUpdatedAt: updated?.howItWorksPageDraftUpdatedAt || now,
+    publishedAt: updated?.howItWorksPagePublishedAt || existing.howItWorksPagePublishedAt || null,
+    version: updated?.howItWorksPageVersion || (existing.howItWorksPageVersion || 1) + 1,
+  };
+};
+
 export default {
   getHero,
   updateHero,
@@ -822,6 +1067,12 @@ export default {
   publishHowItWorksDraft,
   resetHowItWorksDraftToPublished,
   resetHowItWorksDraftToSystemDefaults,
+  getHowItWorksPage,
+  getHowItWorksPageDraft,
+  saveHowItWorksPageDraft,
+  publishHowItWorksPageDraft,
+  resetHowItWorksPageDraftToPublished,
+  resetHowItWorksPageDraftToSystemDefaults,
   getAnnouncementBanner,
   updateAnnouncementBanner,
   getReturnPolicy,
