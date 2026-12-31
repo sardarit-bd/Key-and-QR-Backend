@@ -267,7 +267,7 @@ class DashboardService {
                     text: text || fallbackDedicationText,
                     previewText: this.buildPreviewText(text || fallbackDedicationText),
                     fullText: text || fallbackDedicationText,
-                    author: quote?.author || "InspireTag",
+                    author: quote?.author || "MyInspireTag",
                     description: quote?.description || null,
                     image: quote?.image || null,
                     theme: quote?.theme || null,
@@ -528,11 +528,11 @@ class DashboardService {
                 currentPeriodEnd: subscription?.currentPeriodEnd || null,
             },
             banner: hero ? {
-                quote: hero.title || "Welcome to InspireTag",
+                quote: hero.title || "Welcome to MyInspireTag",
                 subtitle: hero.subtitle || "",
                 ctaText: hero.buttonText || "Start Scanning",
             } : {
-                quote: "Welcome to InspireTag",
+                quote: "Welcome to MyInspireTag",
                 subtitle: "Scan your tag to receive daily inspiration",
                 ctaText: "Start Scanning",
             },

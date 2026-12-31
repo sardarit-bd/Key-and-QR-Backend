@@ -145,7 +145,7 @@ const getMusicUsage = async (id, { page = 1, limit = 10 } = {}) => {
     return {
       _id: q._id,
       label,
-      author: q.author || "InspireTag",
+      author: q.author || "MyInspireTag",
       category: q.category || null,
       isActive: q.isActive !== false,
       updatedAt: q.updatedAt || q.createdAt || null,
