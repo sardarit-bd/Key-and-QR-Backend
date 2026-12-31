@@ -8,7 +8,7 @@ import {
 test("DEFAULT_RETURN_POLICY preserves verbatim client text and key clauses", () => {
   assert.equal(DEFAULT_RETURN_POLICY.title, "Return & Refund Policy");
   assert.match(DEFAULT_RETURN_POLICY.intro, /30 days of delivery/);
-  assert.match(DEFAULT_RETURN_POLICY.intro, /myInspireTag/);
+  assert.match(DEFAULT_RETURN_POLICY.intro, /MyInspireTag/);
   assert.equal(DEFAULT_RETURN_POLICY.sections.length, 4);
 
   const allText = DEFAULT_RETURN_POLICY.sections

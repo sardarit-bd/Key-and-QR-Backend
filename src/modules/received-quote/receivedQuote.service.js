@@ -209,7 +209,7 @@ const readAgain = async (receivedQuoteId, userId) => {
     quote: {
       _id: quote._id,
       text: quote.text,
-      author: quote.author || "InspireTag",
+      author: quote.author || "MyInspireTag",
       description: quote.description || null,
       image: quote.image || null,
       theme: quote.theme || null,
@@ -536,7 +536,7 @@ const receiveDashboardQuote = async (userId, categorySlug, tz = null) => {
             quote: {
               _id: scanQuote._id,
               text: scanQuote.text,
-              author: scanQuote.author || "InspireTag",
+              author: scanQuote.author || "MyInspireTag",
               description: scanQuote.description || null,
               image: scanQuote.image || null,
               theme: scanQuote.theme || null,
@@ -710,7 +710,7 @@ const receiveDashboardQuote = async (userId, categorySlug, tz = null) => {
     quote: {
       _id: selection.quote._id,
       text: selection.quote.text,
-      author: selection.quote.author || "InspireTag",
+      author: selection.quote.author || "MyInspireTag",
       description: selection.quote.description || null,
       image: selection.quote.image || null,
       theme: selection.quote.theme || null,

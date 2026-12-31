@@ -216,7 +216,7 @@ const resolveTag = catchAsync(async (req, res) => {
           _id: quote._id,
           text: quote.text,
           category: quote.category,
-          author: quote.author || "InspireTag",
+          author: quote.author || "MyInspireTag",
           description: quote.description || null,
           image: quote.image || null,
           theme: quote.theme || null,
